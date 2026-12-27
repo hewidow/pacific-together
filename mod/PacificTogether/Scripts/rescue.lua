@@ -1,5 +1,5 @@
 -- Co-op rescue menu (owner request 2026-10-30: a glitch or a softlock, such as Q01's antenna run restarting, needs a way out
--- without quitting). F9 opens it during a session, number keys pick:
+-- without quitting). F9 (configurable in the launcher) opens it; no guest session is needed to open it. Number keys pick:
 --   1 teleport to the partner (beside the car when they sit in it)
 --   2 resync: the host sends its progression and story again, the guest reports its done tasks again
 --   3 reset controls (the guest's car unstick; on the host the input flags and view target)
@@ -8,13 +8,15 @@
 --   g.rescue.ask    guest -> host  send me your open tasks        g.rescue.tasks  host -> guest  "obj\tmis\tidx\tname\tclass" rows
 --   g.rescue.do     guest -> host  "obj\tmis\tidx" complete it    g.rescue.sync   either way     resync that side too
 --   g.rescue.tp     guest -> host  move me to you                 g.rescue.at     host -> guest  "x,y,z" where the host put it
--- Console (tests, players with a console): ptrescue menu | tp | sync | unstick | tasks | do <n or task name>. Inert outside a session (Q7).
+-- Console (tests, players with a console): ptrescue menu | tp | sync | unstick | tasks | do <n or task name>.
+-- The menu opens without a session (2026-12-27); partner actions say so, and nothing is sent without a session.
 local UEHelpers = require("UEHelpers")
 local common = require("common")
 local safety = require("safety")
 local net = require("net")
 local ov = require("overlay")
 local log = common.log
+local T = common.t
 
 local M = { enabled = os.getenv("PT_MUTATE") ~= "norescue" }
 
@@ -52,13 +54,13 @@ local function fmt(l) return string.format("%.0f,%.0f,%.0f", l.X, l.Y, l.Z) end
 -- its copy of the guest and tells the guest the same spot
 local function teleport()
     local me, other = chars()
-    if not valid(other) then return "Partner not found" end
-    if parent(me) then return "Leave the car first (or 3 to reset controls)" end
-    if safety.guest() then net.toHost("g.rescue.tp", "") return "Teleporting to partner" end
+    if not valid(other) then return T("Partner not found", "未找到搭档") end
+    if parent(me) then return T("Leave the car first (or 3 to reset controls)", "请先下车（或按 3 重置控制）") end
+    if safety.guest() then net.toHost("g.rescue.tp", "") return T("Teleporting to partner", "正在传送到搭档") end
     local to = spotBy(other)
     me:K2_SetActorLocation(to, false, {}, true)
     log("PT|rescue teleport to %s", fmt(to))
-    return "Teleported to partner"
+    return T("Teleported to partner", "已传送到搭档")
 end
 net.on("g.rescue.tp", function(pc)
     if not M.enabled or safety.guest() then return end
@@ -91,7 +93,7 @@ local function resync()
     resyncHere()
     if safety.guest() then net.toHost("g.rescue.sync", "") else net.toGuests("g.rescue.sync", "") end
     log("PT|rescue resync (%s)", safety.guest() and "guest" or "host")
-    return "Resync requested"
+    return T("Resync requested", "已请求重新同步")
 end
 net.on("g.rescue.sync", function()
     if not M.enabled then return end
@@ -127,14 +129,14 @@ local function unstick()
     else
         local pc = UEHelpers.GetPlayerController()
         local me = valid(pc) and pc.Pawn
-        if not valid(me) then return "No character" end
+        if not valid(me) then return T("No character", "没有角色") end
         pcall(function() pc:ResetIgnoreInputFlags() end)
         if not parent(me) then pcall(function() pc:SetViewTargetWithBlend(me, 0, 0, 0, false) end) end
         pcall(function() me:EnableInput(pc) end)
         pcall(function() StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary"):SetInputMode_GameOnly(pc) end)
     end
     log("PT|rescue unstick")
-    return "Controls reset"
+    return T("Controls reset", "控制已重置")
 end
 
 -- story tasks (host) ---------------------------------------------------------------------------------------------------------
@@ -202,11 +204,31 @@ local function wakeStory()
     return not gi:GetGlobalSwitch(sw)
 end
 
+-- the game's own display titles (localized FText): a task's K2_GetTitle() reads the mission's Title/TitleOverride
+local function ftext(v)
+    if type(v) == "string" then return v end
+    if v == nil then return nil end
+    local ok, s = pcall(function() return v:ToString() end)
+    if ok and type(s) == "string" and s ~= "" and s ~= "None" then return s end
+    return nil
+end
+local function clean(s) return s and s:gsub("[\t\r\n]+", " ") or nil end
+local function taskTitle(t)
+    local ok, s = pcall(function() return ftext(t:K2_GetTitle()) end)
+    if not (ok and s) then ok, s = pcall(function() return ftext(t.TitleOverride) end) end
+    if not (ok and s) then ok, s = pcall(function() return ftext(t.Title) end) end
+    return ok and clean(s) or nil
+end
+local function missionTitle(ms)
+    local ok, s = pcall(function() return ftext(ms.Data.Title) end)
+    return ok and clean(s) or nil
+end
+
 local function openTasks()
     local q = FindFirstOf("BP_QuestManager_C")
     if not valid(q) then return {} end
     local rows, a = {}, q.ActiveObjectives
-    if storyAsleep(q) then rows[1] = table.concat({ "wake", "main story", 0, "Wake the main story", "asleep after a DLC chapter" }, "\t") end
+    if storyAsleep(q) then rows[1] = table.concat({ "wake", "main story", 0, "Wake the main story", "asleep after a DLC chapter", "", "" }, "\t") end
     for i = 1, a:GetArrayNum() do
         local s = a[i]
         local ms = s.ActiveMissionState
@@ -215,8 +237,10 @@ local function openTasks()
                 local t = ms.Tasks[j]
                 if valid(t) and not ms.TaskStates[j].bCompleted then
                     local ok, n = pcall(function() return t.UniqueName:ToString() end)
-                    rows[#rows + 1] = table.concat({ path(s.Objective), path(ms.Data), j, (ok and n ~= "" and n ~= "None") and n or ("task " .. j),
-                        (t:GetClass():GetFName():ToString():gsub("^BPMT_", ""):gsub("_C$", "")) }, "\t")
+                    local cls = t:GetClass():GetFName():ToString():gsub("^BPMT_", ""):gsub("_C$", "")
+                    rows[#rows + 1] = table.concat({ path(s.Objective), path(ms.Data), j,
+                        (ok and n ~= "" and n ~= "None") and n or ("task " .. j), cls,
+                        taskTitle(t) or "", missionTitle(ms) or "" }, "\t")
                 end
             end
         end
@@ -233,7 +257,7 @@ local function openTasks()
             local nx = NEXT[n]
             if nx and not done[nx] then
                 if not StaticFindObject(nx):IsValid() then pcall(LoadAsset, nx) end
-                if StaticFindObject(nx):IsValid() then rows[#rows + 1] = table.concat({ "next", nx, 0, "Start " .. short(nx), "next quest" }, "\t") end
+                if StaticFindObject(nx):IsValid() then rows[#rows + 1] = table.concat({ "next", nx, 0, "Start " .. short(nx), "next quest", "", "" }, "\t") end
             end
         end
     end
@@ -270,35 +294,57 @@ end
 
 local page, tasks, armed = nil, {}, nil -- nil | "main" | "tasks"; the host's open task rows; the task number pressed once
 
+-- display names for the rows openTasks() makes up (game task titles come from the game's own localized FText)
+local function rowName(name)
+    if name == "Wake the main story" then return T("Wake the main story", "唤醒主线剧情") end
+    local s = name:match("^Start (.+)$")
+    if s then return T("Start ", "开始 ") .. s end
+    local n = name:match("^task (%d+)$")
+    if n then return T("task ", "任务 ") .. n end
+    return name
+end
+local function rowClass(cls)
+    if cls == "asleep after a DLC chapter" then return T("asleep after a DLC chapter", "因 DLC 章节休眠") end
+    if cls == "next quest" then return T("next quest", "下一段剧情") end
+    return cls
+end
+
 local function show(note)
     if page == nil then ov.panel(nil) return end
-    local L = { page == "main" and "Rescue" or "Story tasks" } -- the card's title (overlay.lua)
+    local L = { page == "main" and T("Rescue", "救援") or T("Story tasks", "剧情任务") } -- the card's title (overlay.lua)
     if page == "main" then
-        L[#L + 1] = "[1]  Teleport to partner"
-        L[#L + 1] = "[2]  Resync with host"
-        L[#L + 1] = "[3]  Reset controls"
-        L[#L + 1] = "[4]  Story tasks: fix a stuck objective"
-        L[#L + 1] = "[5]  Performance mode: " .. require("perf").label()
-        L[#L + 1] = "[6]  Performance check (10 s)"
+        L[#L + 1] = "[1]  " .. T("Teleport to partner", "传送到搭档")
+        L[#L + 1] = "[2]  " .. T("Resync with host", "与主机重新同步")
+        L[#L + 1] = "[3]  " .. T("Reset controls", "重置控制")
+        L[#L + 1] = "[4]  " .. T("Story tasks: fix a stuck objective", "剧情任务：修复卡住的目标")
+        L[#L + 1] = "[5]  " .. T("Performance mode: ", "性能模式：") .. require("perf").labelText()
+        L[#L + 1] = "[6]  " .. T("Performance check (10 s)", "性能检查（10 秒）")
         local ga = package.loaded.guestauth
         -- guest only: the host switching it off would ignore a guest that still simulates
         if safety.guest() and type(ga) == "table" and ga.toggle then
-            L[#L + 1] = "[7]  Guest drives own car: " .. (ga.off and "off" or "on")
+            L[#L + 1] = "[7]  " .. T("Guest drives own car: ", "客机驾驶自己的车：") .. (ga.off and T("off", "关") or T("on", "开"))
         end
         local world = package.loaded.world
         if not safety.guest() and type(world) == "table" and world.toggleWeather then -- the host owns the weather, the guest follows
-            L[#L + 1] = "[8]  Co-op weather (dark, storms): " .. (world.coopWeather and "on" or "off")
+            L[#L + 1] = "[8]  " .. T("Co-op weather (dark, storms): ", "联机天气（更暗、风暴）：") .. (world.coopWeather and T("on", "开") or T("off", "关"))
         end
         L[#L + 1] = " "
-        L[#L + 1] = "[F9]  Close"
+        L[#L + 1] = "[" .. common.keybind("rescue") .. "]  " .. T("Close", "关闭")
     else
-        if #tasks == 0 then L[#L + 1] = "No open story tasks (waiting for the host...)" end
+        if #tasks == 0 then L[#L + 1] = T("No open story tasks (waiting for the host...)", "没有未完成的剧情任务（等待主机...）") end
         for i, r in ipairs(tasks) do
             if i > 9 then break end
-            local _, mis, _, name, cls = r:match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)\t([^\t]+)$")
-            L[#L + 1] = string.format("%d  %s  (%s, %s)", i, name or "?", cls or "?", mis and short(mis) or "?")
+            local _, mis, _, name, cls, title, mtitle = r:match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)\t([^\t]+)\t?([^\t]*)\t?([^\t]*)$")
+            if cls == "asleep after a DLC chapter" or cls == "next quest" then
+                L[#L + 1] = string.format("%d  %s  (%s, %s)", i, name and rowName(name) or "?", rowClass(cls), mis and short(mis) or "?")
+            else
+                local label = (title and title ~= "") and title or (name and rowName(name) or "?")
+                local where = (mtitle and mtitle ~= "") and mtitle or (mis and short(mis) or "?")
+                L[#L + 1] = string.format("%d  %s  (%s)", i, label, where)
+            end
         end
-        L[#L + 1] = armed and string.format("Press %d again to complete it for both", armed) or "A number twice completes that task.  0 back"
+        L[#L + 1] = armed and string.format(T("Press %d again to complete it for both", "再按一次 %d 为双方完成该任务"), armed)
+            or T("A number twice completes that task.  0 back", "连按两次数字完成任务。  0 返回")
     end
     if note then L[#L + 1] = note end
     ov.panel(table.concat(L, "\n"))
@@ -325,15 +371,16 @@ net.on("g.rescue.do", function(pc, data)
 end)
 
 local function doTask(i)
-    local obj, mis, idx, name = (tasks[i] or ""):match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)")
-    if not obj then return "No task " .. tostring(i) end
+    local obj, mis, idx, name, _, title = (tasks[i] or ""):match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)\t([^\t]*)\t?([^\t]*)")
+    if not obj then return T("No task ", "没有任务 ") .. tostring(i) end
     if safety.guest() then
         net.toHost("g.rescue.do", string.format("%s\t%s\t%s", obj, mis, idx))
     else
         complete(obj, mis, tonumber(idx))
         tasks = openTasks()
     end
-    return "Completed: " .. name
+    local label = (title and title ~= "") and title or (name and rowName(name) or "?")
+    return T("Completed: ", "已完成：") .. label
 end
 
 local ACTIONS = { teleport, resync, unstick, nil, function() return require("perf").toggle() end,
@@ -352,7 +399,7 @@ local function press(n)
 end
 
 local wanted = {} -- keys and console commands run on the 100 ms game-thread loop below
--- a held key reads down/up every other 30 ms poll (rendered host 2026-10-30): one F9 toggled the menu open and shut within a tick,
+-- a held key reads down/up every other 30 ms poll (rendered host 2026-10-30): one press toggled the menu open and shut within a tick,
 -- and one number press would arm and confirm a task. A press counts only 0.4 s after the key's last down edge (a held key keeps it out).
 local lastAt = {}
 local function key(name, fn)
@@ -362,7 +409,7 @@ local function key(name, fn)
         if not t or os.clock() - t >= 0.4 then fn() end
     end)
 end
-key("F9", function() wanted[#wanted + 1] = "menu" end)
+key(common.keybind("rescue"), function() wanted[#wanted + 1] = "menu" end)
 local NUM = { "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
 for i, k in ipairs(NUM) do key(k, function() if page then wanted[#wanted + 1] = i - 1 end end) end
 -- the test mod is another Lua state: its scenario drives the same actions through the console
@@ -378,7 +425,9 @@ local function run(w)
         local r
         if cmd == "menu" then run("menu"); r = page or "closed"
         elseif cmd == "tp" then r = teleport() elseif cmd == "sync" then r = resync() elseif cmd == "unstick" then r = unstick()
-        elseif cmd == "tasks" then askTasks(); r = "tasks asked"
+        elseif cmd == "tasks" then
+            if page then page, armed = "tasks", nil; askTasks(); show() end
+            r = "tasks asked"
         elseif cmd == "do" then
             local n = tonumber(arg)
             if not n then for i, t in ipairs(tasks) do if select(4, t:match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)")) == arg then n = i break end end end
@@ -392,19 +441,19 @@ end
 -- more, "no open task"; rendered host 2026-10-30); the next-quest row shows up the same way
 local refreshAt = 0
 LoopInGameThreadWithDelay(100, function()
-    if page == "tasks" and not armed and os.clock() - refreshAt >= 1 and M.enabled and safety.active() then
+    if page == "tasks" and not armed and os.clock() - refreshAt >= 1 and M.enabled then
         refreshAt = os.clock()
         local ok, err = pcall(function() askTasks(); if not safety.guest() then show() end end)
         if not ok then log("PT|error rescue refresh %s", tostring(err)) end
     end
-    if wokeAt and os.clock() - wokeAt < 10 and M.enabled and safety.active() then
+    if wokeAt and os.clock() - wokeAt < 10 and M.enabled then
         local ok, err = pcall(advanceWoken)
         if not ok then log("PT|error rescue advance %s", tostring(err)) end
     end
     if #wanted == 0 then return end
     local list = wanted
     wanted = {}
-    if not (M.enabled and safety.active()) then
+    if not M.enabled then
         if page then page = nil; ov.panel(nil) end
         return
     end

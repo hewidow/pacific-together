@@ -5,6 +5,8 @@
 **Play Pacific Drive with a friend.** One drives, one rides shotgun, both scavenge - the same car, the same run, the same
 Olympic Exclusion Zone.
 
+**English** | [简体中文](README.zh-CN.md)
+
 [![Latest release](https://img.shields.io/github/v/release/ikeepcalm/pacific-together?include_prereleases&label=download&color=e8a33d)](https://github.com/ikeepcalm/pacific-together/releases)
 [![Players](https://img.shields.io/badge/players-2-4c9a52)](#features)
 [![Game version](https://img.shields.io/badge/Pacific%20Drive-v1.15.0%20(Steam)-2b6cb0)](https://store.steampowered.com/app/1458140/Pacific_Drive/)
@@ -17,9 +19,9 @@ Olympic Exclusion Zone.
 </div>
 
 > **Early access.** The mod is fully playable, but it is still being polished - expect the odd glitch, and see
-> [Known issues](#known-issues). If something breaks mid-run, press **F9** for the rescue menu.
+> [Known issues](#known-issues). If something breaks mid-run, press **F9** for the rescue menu (the launcher's **Hotkeys** tab changes this and the other mod keys).
 
-Unreleased development changes use protocol **6**; both players need the same development build.
+Version **0.9.7.1** uses protocol **10**; both players need the same 0.9.7.1 download.
 
 ## Features
 
@@ -31,12 +33,14 @@ Unreleased development changes use protocol **6**; both players need the same de
 - 🧭 **One run, start to finish.** Travel through junctions and back to the garage together. Missions, radio calls,
   research, upgrades and the journal are shared; the guest can use garage stations too.
 - 🧍 **See each other.** Each player has a hooded body with a glowing face (a different one for host and guest), holds
-  their tools, and has a name tag with health. **Middle mouse** drops a ping your friend can see.
+  their tools, and has a name tag with health. **Middle mouse** drops a ping your friend can see (change it in the launcher's **Hotkeys** tab).
 - ❤️ **Your own health and backpack.** The guest takes their own damage and radiation. If they die, their items wait in
   a crate and they respawn at the car. The host keeps the guest's backpack for next time.
 - 🔗 **Easy joining.** Invite a friend through Steam, or join by IP address. No port forwarding needed over Steam.
 - 💾 **Safe saves.** The host owns the world and save. The guest's own saves are protected while they play in someone
   else's game, and the installer backs up your saves before it changes anything.
+- 🌐 **English or 中文.** The footer language selector in the launcher switches the launcher, this PC's rescue menu and the
+  bundled README/GUIDE between English and 中文. It writes `language.txt` into the installed mod and only affects this PC.
 
 ## Install
 
@@ -73,10 +77,15 @@ Windows may warn that the launcher is from an unknown publisher: click **More in
 | **E** on the passenger door | Get in the car (guest) |
 | **E** on the passenger door, from the seat | Get out of the car (guest) |
 | **E** on the key, the shifter or the radio | Start/stop the engine, switch P/D or turn the radio on/off from the passenger seat |
-| **Middle mouse** | Ping a spot for your friend (**G** if the mouse button does not work) |
-| **F9** | Rescue menu: teleport to your friend, resync, unstick controls, or complete a stuck story task |
-| **End** or **F8** | Unstick the guest's controls (seated, it also gets the guest out) |
+| **Middle mouse** | Ping a spot for your friend (change it in the launcher's **Hotkeys** tab) |
+| **F9** | Rescue menu (also opens when playing alone; change the key in the launcher's **Hotkeys** tab): teleport to your friend, resync, unstick controls, or complete a stuck story task |
+| **F8** | Unstick the guest's controls (seated, it also gets the guest out; changeable in the launcher) |
 | **Esc** (host) | Pauses the game for both players |
+
+Every mod key in this table can be changed in the launcher's **Hotkeys** tab. The launcher saves your choice and writes
+`keybinds.txt` into the installed mod; restart the game after changing a key. Each action needs its own key, and each
+player's keys affect only their own PC. The tab also shows whether another program already registered a key as a global
+hotkey; mouse keys are not checked.
 
 ## Known issues
 
@@ -86,6 +95,9 @@ Windows may warn that the launcher is from an unknown publisher: click **More in
 - A few anomalies are not visible to the guest yet, and weather or time of day can differ between the two players.
 - Tutorial steps done by the guest alone do not count for the host.
 - Playing with different DLC between host and guest has not been tested.
+- **F9** (rescue menu) can be taken by another program's global hotkey, so the game never sees the press (KOOK's screenshot
+  hotkey is **F9** by default). Change or turn off that hotkey in that program. On laptop keyboards the top-row F-keys may
+  also need **Fn**. You can also pick another rescue key in the launcher's **Hotkeys** tab.
 
 Found something else? Please [open an issue](https://github.com/ikeepcalm/pacific-together/issues). Click **Collect logs**
 in the launcher on **both** PCs and attach the zips, plus what you were doing when it happened. Do this before restarting
@@ -95,7 +107,7 @@ the game, because the log is overwritten.
 
 Open `PacificTogether.exe` and click **Uninstall**. Your saves are not touched. Uninstalling also removes other UE4SS
 mods, because it deletes the whole `ue4ss` folder. Every install backs up your saves to
-`Documents\PacificDrive-saves-backup-<date>.zip` first.
+`backup\PacificDrive-saves-backup-<date>.zip` next to the launcher first.
 
 ## Support the mod
 
@@ -112,5 +124,6 @@ Pacific Together is free and always will be. If you enjoy it and want to see it 
 
 - Source code is MIT licensed. 
 - Version history: [CHANGELOG.md](CHANGELOG.md). 
+- Build and release command sheet: [BUILDING.md](BUILDING.md). 
 - Setup, building and the test workflow: [docs/DEVELOPING.md](docs/DEVELOPING.md) and [docs/TESTING.md](docs/TESTING.md). 
 - Planned scope and open work: [docs/PLAN.md](docs/PLAN.md) and [docs/TASKS.md](docs/TASKS.md). Release steps: [docs/RELEASING.md](docs/RELEASING.md).

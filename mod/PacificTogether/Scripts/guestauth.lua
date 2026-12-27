@@ -18,7 +18,12 @@ if not ga then return {} end -- car.lua disabled (mutation nocarsync)
 -- turns it on with F9 (7). The guestauth scenario runs with it on. MUT: mutation noguestauth, host side too.
 local MUT = os.getenv("PT_MUTATE") == "noguestauth"
 local M = { off = MUT or os.getenv("PT_SCENARIO") ~= "guestauth" }
-function M.toggle() M.off = MUT or not M.off; return "Guest drives own car: " .. (M.off and "off (host simulates)" or "on (host: stay out of the passenger seat)") end
+function M.toggle()
+    M.off = MUT or not M.off
+    return common.t("Guest drives own car: ", "客机驾驶自己的车：") .. (M.off
+        and common.t("off (host simulates)", "关（由主机模拟）")
+        or common.t("on (host: stay out of the passenger seat)", "开（主机不要坐在副驾驶座）"))
+end
 local NONE = FName("None")
 local TIMEOUT = 1 -- s without a sample: the host takes the car back
 local function valid(o) return o ~= nil and o:IsValid() end

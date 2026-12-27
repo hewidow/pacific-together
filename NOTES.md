@@ -1752,3 +1752,131 @@ guest healed from the minimum to 2-5 % inside the arrival grace counted as dead.
   suites, so possibly the inbox change: rerun lootsync2 x3 first). NOT run on d632855: rest of the suite, lag/loss, the 2 h soak.
 - So gate 3 is still open: no single commit has the full suite + lag/loss + a clean soak. Next session: lootsync2 x3, then the
   gates on one commit.
+
+## 2026-12-27: rescue menu F9 blocked by KOOK's global hotkey; menu opens without a guest
+
+- Live 0.9.7 logs on the host PC (`...\ue4ss\Mods\PacificTogether\run-01.log`, 00:39 session with a 0.9.7 guest): the F9 rescue
+  menu never opened and no `PT|rescue` log line or error appeared. A local debug build (logs + Insert/Home/Pause keys, not in
+  the repo; copies in `D:\Code\dsh\pacific-together-f9-debug`) showed `PT|dbg key Insert edge` -> `rescue run menu
+  enabled=true active=false mode=listen` -> `show page=main` -> `overlay panel 270` -> `card vis=3` (run-04, run-05), while no
+  F9, Home or Pause edge appeared. Windows `GetAsyncKeyState` probe: VK 0x78 (F9), 0x77 (F8) and 0x2D (Insert) were seen at
+  21:34:37-40; the game log saw only Insert (21:34:39/40). F8 in the same run produced no `PT|car unstick` line, so F-keys
+  generally were not reaching the game then. Root cause found later: **KOOK** registers **F9** as its global screenshot
+  hotkey (default). `RegisterHotKey(0, 0, VK_F9)` failed with `ERROR_HOTKEY_ALREADY_REGISTERED` (1409) while no F9 edge
+  reached the game, and every F9 press wrote `Pictures\screenshots\khl<timestamp>.png` (e.g. 21:34:38.144, 22:00:52,
+  22:01:22, 22:02:25) - the sound was KOOK's screenshot sound. After changing KOOK's screenshot hotkey, F9 became free
+  (`RegisterHotKey` OK at 22:04:03) and the host log showed `PT|dbg key F9 edge` -> `rescue run menu ... page=nil` ->
+  `rescue menu toggled page=main` (22:03:44/45). F8 is not registered globally; its missing `PT|car unstick` at 21:34:38
+  was likely focus during the probe. The focused-window KeyDown probe was not needed.
+- Change: `rescue.lua` no longer requires `safety.active()` to open the rescue menu (F9; Insert was tried as a workaround
+  during diagnosis and removed once KOOK's F9 hotkey was found), and the menu, its key/console handlers and the
+  tasks/advance loops no longer require `safety.active()`; `M.enabled` still gates everything. Partner actions return
+  "Partner not found"; local tools (perf toggle/check, the host's weather, story tasks) work solo. No protocol or version
+  change. Docs: README, GUIDE, package README note that another program's global hotkey can take F9 (KOOK's screenshot
+  default) and how to fix it; CHANGELOG Unreleased; PLAN Q7 exception. New scenario `rescuesolo` (console-driven; not run
+  in this session, no test copy set up).
+- Evidence: host `run-01.log` (guest 0.9.7), `run-04.log`, `run-05.log`; Windows probe output in `D:\Code\dsh\pacific-together-f9-debug`.
+
+## 2026-12-27: launcher Hotkeys tab (configurable mod keys)
+
+- User request (2026-12-27 22:10): a launcher tab to change the mod's keys. Implemented in `tools/package/app/Launcher.cs`
+  as a **Hotkeys** tab (fifth tab): rescue menu, unstick, unstick alternate, ping, heal. Defaults stay F9, F8, End,
+  MiddleMouseButton, H. Keys are UE `FKey` names; type one or click **Press a key**; each action must have a unique key.
+  Saved in `%APPDATA%\PacificTogether\launcher.txt` lines 5-9 and written to `ue4ss\Mods\PacificTogether\keybinds.txt`
+  (`# ...` header then `name=value`); `common.lua` reads it with `M.keybind(name)` and callers
+  (rescue.lua, car.lua, guestui.lua, ping.lua, heal.lua) use `common.keybind(...)`. `Collect logs` includes `keybinds.txt`.
+- Decisions: polling stays on the game thread via `common.onKey` (no `RegisterKeyBind`: its callback runs on UE4SS's input
+  thread and crashed shared Lua state on 2026-10-24); keys are per-PC, never sent to the partner; restart required because
+  the scripts are loaded at startup. The launcher validates and writes on install/launch, and **Save hotkeys** writes
+  immediately when the mod folder exists.
+- Evidence: `tools\package\build-app.ps1` compiled the launcher (52,224 bytes); `--shot --tab 4` screenshot
+  `local\launcher-check\hotkeys.png` rendered the tab correctly; luaparse 5.3 parsed all 6 changed Lua files; isolated
+  reflection test (`local\launcher-check\hk-test\hotkey-test.ps1`, not in git) passed 9 checks (known keys, default,
+  unknown/duplicate rejection, canonicalize, write, round-trip, 9-line launcher.txt, reload). `tools\test-launcher-package.ps1`
+  now also checks the installed scripts and the key-bind round trip (not run here: no release zip/UE4SS zip on this machine).
+- Docs corrected: README/GUIDE/README.txt claimed a **G** ping fallback, but ping.lua only binds the configured key
+  (middle mouse by default). They now say to change the key in the launcher's Hotkeys tab.
+
+## 2026-12-27: launcher language option and Chinese translations
+
+- User request (2026-12-27 22:24): add a language option to the launcher and a Chinese option; translate the launcher UI,
+  the F9 rescue menu and README. Implemented in `tools/package/app/Launcher.cs`: footer language selector
+  (English / 中文), persisted as `launcher.txt` line 10, written to `language.txt` in the installed mod (`en` / `zh`).
+  `Loc.T(en, zh)` covers launcher strings; docs tabs pick `CHANGELOG.zh.md`, `README.zh.txt`, `GUIDE.zh.md` in Chinese
+  (falling back to English); switching language requests an app restart and keeps the current tab; `--lang en|zh` test
+  flag. `common.lua` reads `language.txt` and exposes `M.t(en, zh)`; `rescue.lua`, `perf.lua`, `world.lua` and
+  `guestauth.lua` return translated menu/result strings. Log lines stay English.
+- Decisions: language is per-PC and never sent to the partner; only the launcher, the rescue menu and the bundled docs
+  change language (overlay status/feed labels stay English). `CHANGELOG.zh.md` is a recent-version digest, not the
+  full history. `build-app.ps1` passes `/codepage:65001` for the UTF-8 C# source.
+- Chinese docs: `README.zh-CN.md`, `tools/package/README.zh.txt`, `tools/package/GUIDE.zh.md`, `CHANGELOG.zh.md`;
+  English docs, `package.ps1` and `test-launcher-package.ps1` updated (the test now checks the Chinese docs,
+  `language.txt` and 10-line launcher settings).
+- Evidence: csc build OK (`local\launcher-check\PacificTogether.exe`, 57,856 bytes); `--shot --lang zh` screenshots
+  (`play-zh.png`, `news-zh.png`, `limits-zh.png`, `guide-zh.png`, `hotkeys-zh.png`) and `play-en.png` render correctly;
+  luaparse 5.3 parsed all 9 changed Lua files; Windows PowerShell 5.1 parser OK on the 6 changed .ps1 files;
+  `git diff --check` clean; `local\launcher-check\lang-test.ps1` passed 9 reflection checks (language line read/write,
+  Chinese UI, combo/restart, `language.txt`). Not run: the real-game Chinese F9 menu, and the full
+  `tools\test-launcher-package.ps1` (needs a release zip and the UE4SS/native artifacts).
+
+## 2026-12-28: F9 story task rows localized from the game's own FText
+
+- User request (2026-12-28 00:15): the rescue menu's Story tasks rows showed task code names (`GrabbedAnchor`,
+  `HasItem_HandSlot`, `QD_Q01_Mission_C`), not the game's localized task names; change them to Chinese.
+- Diagnosis: `rescue.lua` `openTasks()` used `t.UniqueName` (internal FName) plus the class name and mission asset name.
+  The game assets carry localized FText titles: each task export in `QD_Q01_Mission_C` has a `Title` (or `TitleOverride`)
+  FText; `BPMT_HasItem_HandSlot` etc. `K2_GetTitle()` returns `self.Title`; `BPMT_HasRecipeIngredients` returns
+  `TitleOverride` or a formatted "Gather materials to craft {noun}". zh-CN `Game.locres` has all 7 Q01 title keys
+  (e.g. `1AA357B94BF8BE82A710FF8D9215EB76` -> 拿起锚点; MissionData title `4086A8604A800B4C93BCAEAA32254690` -> 返回汽修店).
+- Change: `openTasks()` rows keep the UniqueName as column 4 (console `ptrescue do <name>` still works) and add columns 6-7
+  with the game's `K2_GetTitle()` task title and `ms.Data.Title` mission title (fallbacks `TitleOverride`, `Title`,
+  tabs/newlines sanitized). `show()` displays `<number>  <localized task title>  (<localized mission title>)` for game
+  tasks; synthetic wake/next rows keep their translated names. `doTask()` uses the localized title in the completion note.
+  `ptrescue tasks` with the menu open now switches to the tasks page (test helper path). Updated scenario
+  `test/PacificTogetherTest/Scripts/scenarios/rescue.lua`: the guest opens the menu, asks tasks, and checks the card shows
+  the game title and not `GrabbedAnchor`.
+- Evidence: luaparse 5.3 parsed `rescue.lua` and the scenario; zh-CN locres lookups confirmed the Q01 title translations.
+  Not run: live in-game check (no test copy / two clients here).
+
+## 2026-12-28: pre-install save backups go beside the launcher
+
+- User request (2026-12-28 00:26): stop writing the save backup into the user's Documents folder by default; use a
+  `backup` folder next to the packaged exe/artifact.
+- Change: `tools/package/install.ps1` creates `$PSScriptRoot\backup` and writes
+  `PacificDrive-saves-backup-<yyyyMMdd-HHmmss>.zip` there. `README.md`, `README.zh-CN.md`, `tools/package/README.txt`,
+  `README.zh.txt`, `GUIDE.md`, `GUIDE.zh.md`, `CHANGELOG.md` and `CHANGELOG.zh.md` updated.
+  `tools/test-launcher-package.ps1` now seeds an isolated save and checks the zip is created beside the installer.
+- Evidence: direct isolated harness run (fake game + fake LOCALAPPDATA): `install.ps1 -Force` exited 0 and put
+  `Saved/probe.txt` into `backup\PacificDrive-saves-backup-20261228-002744.zip` (142 bytes); no `Documents` backup.
+  Not run: full package test, in-game launcher install.
+
+## 2026-12-28: alternate unstick key (End) removed
+
+- User request (2026-12-28 00:37): since the launcher can change hotkeys, the alternate unstick key is not needed.
+  Do not build a package or move the tag yet.
+- Change: removed `unstick2` from `common.lua` `KEY_BINDS` and the End `onKey` in `guestui.lua` (console `ptunstick`
+  stays); `Launcher.cs` now has four key slots (rescue, unstick, ping, heal) and writes 9 settings lines (language on
+  line 9). Old `launcher.txt` layouts (10 lines with unstick2 + language; 9 lines with five keys) and old
+  `keybinds.txt` files with `unstick2=` still load; the removed slot is ignored. Updated README/GUIDE/README.txt
+  (en/zh), CHANGELOG (Unreleased) and `test-launcher-package.ps1`.
+- Evidence: csc build `local\launcher-check\PacificTogether.exe` (57,856 bytes) OK; `local\launcher-check\remove-unstick-test.ps1`
+  passed 19 reflection checks (four slots and defaults, duplicate/canonicalization, keybinds round-trip, 9-line
+  settings, old 9- and 10-line settings, old keybinds, language read/save); luaparse 5.3 OK on 9 scripts + the
+  guestui scenario; Windows PowerShell 5.1 parse OK on `test-launcher-package.ps1`; `git diff --check` clean.
+  Not run: full package test (no new package build requested), in-game manual test.
+
+## 2026-12-28: launcher hotkey conflict check
+
+- User request (2026-12-28 00:45): show on the Hotkeys page whether a key conflicts with another program's global hotkey.
+- Change: `tools/package/app/Launcher.cs` adds `HotkeyCheck.Check` (`RegisterHotKey` with the form handle, immediately
+  `UnregisterHotKey`; failure `1409` = another program owns the key globally) and a third grid column with per-row
+  status (`Available`/`In use by another program`/`Not checked` for mouse keys/`Duplicate key`/`Unknown key`/`Could not
+  check`). Checks run when the Hotkeys tab opens, after a key is captured, on box blur, on `Check again`, and on save.
+  Saving still writes the settings; if keys conflict it shows an amber warning naming the count. README/GUIDE/README.txt
+  (en/zh) and CHANGELOG (Unreleased) mention the check; only the launcher changed (no Lua/protocol/package).
+- Evidence: csc build `local\launcher-check\PacificTogether.exe` (60,928 bytes); `local\launcher-check\hotkey-conflict-test.ps1`
+  (PowerShell 5.1, isolated APPDATA/LOCALAPPDATA) passed: holding a free F-key via `RegisterHotKey` produced conflict=1 and
+  `已被其他程序占用` while F8/H showed `可用` and MiddleMouseButton showed `不检测`; after release conflict=0 and `可用`;
+  duplicate F8/F8 showed `重复按键`; `NotAKey` showed `未知按键`. At test time F9 and F12 were already occupied globally on
+  this PC (F9 likely KOOK again), so the default F9 row reports conflict there. Not run: rendered screenshot of the new
+  status column (capture was blocked by the user's foreground game/old launcher window), full launcher-package test.

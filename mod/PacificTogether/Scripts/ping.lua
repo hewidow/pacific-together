@@ -252,8 +252,8 @@ LoopInGameThreadWithDelay(50, function()
     if not ok then log("PT|error ping %s", tostring(err)) end
 end)
 
--- middle mouse (polled on the game thread, common.onKey)
-local KEY, ok = "MiddleMouseButton", true
+-- ping key (middle mouse by default, configurable in the launcher), polled on the game thread (common.onKey)
+local KEY, ok = common.keybind("ping"), true
 common.onKey(KEY, function() wanted = true end)
 -- the test mod is another Lua state: its scenario presses the key through the console ("ptping"), same handler
 pcall(RegisterConsoleCommandHandler, "ptping", function() wanted = true return true end)

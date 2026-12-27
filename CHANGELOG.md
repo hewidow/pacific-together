@@ -3,6 +3,35 @@
 What changed in Pacific Together, in plain words. Newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Builds before 1.0 are previews for the developers and friends.
 
+## [0.9.7.1] - 2026-12-27 (preview, not yet hand-tested)
+
+Network protocol **10** (same as 0.9.7): everyone needs the same 0.9.7.1 download (the mod version must match too).
+
+### Added
+
+- **Launcher hotkeys:** the launcher has a **Hotkeys** tab to change the mod's keys (defaults: rescue menu F9, unstick F8,
+  ping middle mouse, heal H). Type a UE key name or click **Press a key**; each action needs its own key. Saving writes
+  `keybinds.txt` into the installed mod; restart the game to apply. Only the PC where you saved is affected. `Collect logs`
+  now includes `keybinds.txt`.
+- **Hotkey conflict check:** the launcher's **Hotkeys** tab shows whether another program has claimed a key as a global
+  hotkey. Saving still works, with a warning naming the conflicting keys. Mouse keys are not checked.
+- **Language:** the launcher footer switches between **English** and **中文**. It changes the launcher, this PC's rescue
+  menu (including performance, weather and task results) and the bundled README/GUIDE docs; it writes `language.txt` into
+  the installed mod and only affects this PC. Chinese docs added as `README.zh-CN.md`, `README.zh.txt`, `GUIDE.zh.md`
+  and `CHANGELOG.zh.md`.
+- **Rescue menu alone:** the menu opens while playing alone. Partner actions (teleport) say there is no partner; the local
+  tools (performance mode and check, the host's co-op weather, story tasks) work on their own.
+- **Localized story tasks:** the rescue menu's Story tasks page shows the game's own task and mission titles (Chinese when
+  the game is in Chinese) instead of internal task names, task classes and mission asset names.
+
+### Changed
+
+- **Removed the alternate unstick key (End):** every mod key can be changed in the launcher's **Hotkeys** tab, so the second
+  unstick slot is gone (defaults: rescue menu F9, unstick F8, ping middle mouse, heal H). Existing `launcher.txt` and
+  `keybinds.txt` files with the old slot still load; the removed slot is ignored.
+- **Backups beside the launcher:** save backups now go to `backup\PacificDrive-saves-backup-<date>.zip` next to
+  `PacificTogether.exe` instead of the user's Documents folder.
+
 ## [0.9.7] - 2026-11-20 (preview, not yet hand-tested)
 
 Network protocol **10**: everyone needs 0.9.7 (a 0.9.6 player cannot join).

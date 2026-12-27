@@ -1,9 +1,39 @@
 local UEHelpers = require("UEHelpers")
 
 local M = {
-    MOD_VERSION = "0.9.7",
+    MOD_VERSION = "0.9.7.1",
     PROTOCOL_VERSION = 10, -- 10: g.anomvis root rotation (pitch,yaw,roll before the parts), g.anom3.bounce smart flag; 9: g.car.placed (guest exit spot), route/routeend (guest route map), radio pos; 8: 3-4 players (net.share: "<PlayerId>|" on per-player state, targeted heal, g.car.full); 7: map icons (g.map.icons), currencies (g.st.cur), map north; 6: loot drop adoption ("K"), keypad and anchor-take messages; 5: msg.cpp chunks are confirmed ("PT1A|"); a 4 peer never confirms and a 5 sender would stall
 }
+
+-- Key binds the launcher writes to keybinds.txt next to the Scripts folder (missing file or bad line: default).
+local KEY_BINDS = { rescue = "F9", unstick = "F8", ping = "MiddleMouseButton", heal = "H" }
+local keyBinds = {}
+do
+    local dir = debug.getinfo(1, "S").source:match("^@(.*[\\/])Scripts[\\/]") or ""
+    local f = io.open(dir .. "keybinds.txt", "r")
+    if f then
+        for line in f:lines() do
+            local k, v = line:match("^%s*([%w_]+)%s*=%s*([%w_]+)%s*$")
+            if k and KEY_BINDS[k] and v then keyBinds[k] = v end
+        end
+        f:close()
+    end
+end
+function M.keybind(name) return keyBinds[name] or KEY_BINDS[name] end
+
+-- Language the launcher writes to language.txt next to the Scripts folder ("zh": Chinese; missing or anything else: English).
+local LANGUAGE = "en"
+do
+    local dir = debug.getinfo(1, "S").source:match("^@(.*[\\/])Scripts[\\/]") or ""
+    local f = io.open(dir .. "language.txt", "r")
+    if f then
+        local s = f:read("*l")
+        f:close()
+        if s and s:match("^%s*zh") then LANGUAGE = "zh" end
+    end
+end
+function M.language() return LANGUAGE end
+function M.t(en, zh) if LANGUAGE == "zh" then return zh end return en end
 
 -- Each run also keeps its own copy of our lines (run-01.log .. run-10.log in the mod folder, runs.txt = the last one used): UE4SS.log
 -- starts empty at every launch, and a guest who restarted during the friend session 2026-11-01 sent only its last life. The launcher's

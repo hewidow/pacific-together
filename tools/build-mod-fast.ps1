@@ -50,7 +50,16 @@ if ($inc) { Die "CMakeLists adds include dirs ($($inc -join ', ')). Use tools\bu
 $vsw = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vsw -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { Die 'Visual Studio Build Tools not found' }
-$ninja = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+# ninja comes from whichever generator configured the main build; the VS-bundled copy is not always installed
+$ninja = $null
+$cache = "$MainBuild\CMakeCache.txt"
+if (Test-Path $cache) {
+    $m = Select-String -Path $cache -Pattern '^CMAKE_MAKE_PROGRAM:FILEPATH=(.+)$' | Select-Object -First 1
+    if ($m) { $ninja = $m.Matches[0].Groups[1].Value.Trim() }
+}
+if (-not $ninja -or -not (Test-Path $ninja)) { $ninja = (Get-Command ninja -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+if (-not $ninja -or -not (Test-Path $ninja)) { $ninja = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe" }
+if (-not (Test-Path $ninja)) { Die "ninja not found (looked at $MainBuild\CMakeCache.txt, PATH and $vs)" }
 
 # template commands from the main build
 $objRel = "$tgt\CMakeFiles\$tgt.dir\dllmain.cpp.obj"

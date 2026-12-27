@@ -1,11 +1,11 @@
-Pacific Together 0.9.2 - co-op for Pacific Drive
+Pacific Together 0.9.7.1 - co-op for Pacific Drive
 ================================================
 
 Play Pacific Drive with a friend: one drives, one rides shotgun, both scavenge.
-Development tree: protocol 7; both players need the same development build.
-Early access: fully playable, still being polished. If something breaks mid-run, press F9 for the rescue menu.
+Version 0.9.7.1 uses protocol 10; both players need the same 0.9.7.1 download.
+Early access: fully playable, still being polished. If something breaks mid-run, press F9 for the rescue menu (change it in the launcher's Hotkeys tab).
 
-Both players need this same mod version (0.9.2, protocol 7) and the supported Pacific Drive build, v1.15.0 (build 21896301), on Windows.
+Both players need this same mod version (0.9.7.1, protocol 10) and the supported Pacific Drive build, v1.15.0 (build 21896301), on Windows.
 
 Features
 - One car, two players: the host drives, the guest rides in the passenger seat and can start the engine or shift gears.
@@ -16,6 +16,8 @@ Features
   the journal are shared; the guest can use garage stations.
 - See each other: a hooded body with a glowing face (different for host and guest), held tools, a name tag with health,
   and middle-mouse pings.
+- Changeable keys: the launcher's Hotkeys tab changes the rescue menu, unstick, ping and heal keys.
+- Language: the launcher footer switches English / 中文 for the launcher, this PC's rescue menu and the bundled README/GUIDE.
 - Your own health and backpack: the guest takes their own damage and radiation; on death their items wait in a crate
   and they respawn at the car. The host keeps the guest's backpack for next time.
 - Join through Steam invites or by IP address. The host owns the world and save; the guest's own saves are protected.
@@ -41,9 +43,12 @@ Controls
 - H while looking at your friend up close: patch them up (40% health, once every 3 minutes each).
 - F9 menu, item 5: performance mode on/off (for a CPU-limited PC: the car mirror and rain cameras redraw 10 times a second instead of every frame, shorter view and shadow distance, thinner foliage, no volumetric fog; the resolution stays; remembered).
 - F9 menu, item 6: performance check (10 s): FPS as set and at half resolution, so you know whether the GPU or the CPU limits; the result is on screen and in the log.
-- Middle mouse (or G): ping a spot for your friend.
-- F9: rescue menu (teleport to your friend, resync, unstick controls, complete a stuck story task).
-- End or F8: unstick the guest's controls. Host Esc pauses both games.
+- Middle mouse: ping a spot for your friend.
+- F9: rescue menu (teleport to your friend, resync, unstick controls, complete a stuck story task); it also opens when playing alone.
+- F8: unstick the guest's controls. Host Esc pauses both games.
+- Hotkeys: the launcher's Hotkeys tab changes these mod keys (defaults: rescue F9, unstick F8, ping Middle mouse, heal H). Type a UE key name or click Press a key; each action needs its own key; save, then restart the game. keybinds.txt is written into the installed mod on your PC only. The tab shows whether another program has registered a key as a global hotkey (mouse keys are not checked).
+- If F9 does nothing, another program may own F9 as a global hotkey (KOOK's screenshot key is F9 by default): change or turn
+  it off in that program's settings, or pick another rescue key in the launcher's Hotkeys tab. On laptop keyboards F-keys may also need Fn.
 
 Known issues
 - Only the host drives and plans the route. Detailing and quirk hints are host-only; the Chrono Dilator is off in co-op.
@@ -59,7 +64,7 @@ to the game's developer. More help: GUIDE.md. Changes: CHANGELOG.md.
 
 Uninstall
 Uninstall in the launcher. Saves are not touched, but it removes the whole ue4ss folder, including other UE4SS mods.
-Every first install of a build backs up your saves to Documents\PacificDrive-saves-backup-<date>.zip; to restore, close
+Every first install of a build backs up your saves to backup\PacificDrive-saves-backup-<date>.zip next to the launcher; to restore, close
 the game and extract it over %LOCALAPPDATA%\PenDriverPro\.
 
 Support the mod: https://www.patreon.com/cw/ikeepcalm

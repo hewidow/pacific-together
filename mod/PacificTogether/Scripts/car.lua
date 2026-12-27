@@ -2039,10 +2039,10 @@ local function aimAt(pc)
     return best
 end
 
--- F8 on the guest: log what holds the controls, then give them back (camera and walking stayed locked after an exit,
+-- The unstick key on the guest (F8 by default, changeable in the launcher): log what holds the controls, then give them back (camera and walking stayed locked after an exit,
 -- local playtest 2026-10-22, cause not found yet)
 local unstickWanted = false
-common.onKey("F8", function() unstickWanted = true end)
+common.onKey(common.keybind("unstick"), function() unstickWanted = true end)
 local function unstick()
     local pc = localPC()
     local me = pc and pc.Pawn

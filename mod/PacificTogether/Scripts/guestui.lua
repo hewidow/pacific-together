@@ -4,7 +4,6 @@
 --                itself; the world is not paused (a guest cannot pause the host's world).
 --   loading      "Joining host...", "Loading...", "Waiting for host..." in the screen centre until the guest can move
 --   fade         a short fade to black and back when the guest is seated or leaves its seat
---   unstick      the End key does what F8 does (laptop keyboards need Fn for F8); the console command "ptunstick" too
 local UEHelpers = require("UEHelpers")
 local common = require("common")
 local log = common.log
@@ -154,11 +153,11 @@ LoopInGameThreadWithDelay(100, function()
 end)
 
 -- unstick -------------------------------------------------------------------------------------------------------------------
+-- the guest's unstick key is bound in car.lua (F8 by default, changeable in the launcher); "ptunstick" runs the same request
 local function unstick()
     local car = package.loaded["car"]
     if guest() and car and car.unstick then car.unstick() end
 end
-common.onKey("End", unstick)
 pcall(RegisterConsoleCommandHandler, "ptunstick", function() unstick() return true end)
 
 return M

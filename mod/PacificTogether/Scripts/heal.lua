@@ -1,5 +1,5 @@
 -- Partner heal (owner's choice after playtest 2026-10-31: the host kept losing health to damage not fixed yet). Look at the other
--- player within 3 m and press H: they get 40% of their maximum health back, for free. Each player can do it once per 3 minutes.
+-- player within 3 m and press the patch-up key (H by default, configurable in the launcher): they get 40% of their maximum health back, for free. Each player can do it once per 3 minutes.
 -- The giver checks distance, aim and its own cooldown; the receiver heals itself (each process owns its own PlayerHealth,
 -- health.lua). Messages (net.target, to one player): g.heal.give; g.heal.full, the receiver's answer when it was already at full
 -- health: the giver gets its cooldown back (hand test 2026-11-01 spent it on a full host). Inert in single player (Q7).
@@ -49,18 +49,18 @@ local function press()
     ov.post("You patched up " .. ov.nameOf(target), "good", "heal")
     log("PT|heal given")
 end
-common.onKey("H", press)
+common.onKey(common.keybind("heal"), press)
 if os.getenv("PT_SCENARIO") == "healhint" then net.on("g.heal.testpress", press) end -- the test bot's H
 
 -- the key hint (owner request 2026-11-12): only while the partner is in reach and in front of the camera AND our heal is ready
--- (the hint would otherwise tell a player to press H when it only answers "again in N s"). Mutation healhintalways: always shown.
+-- (the hint would otherwise tell a player to press the key when it only answers "again in N s"). Mutation healhintalways: always shown.
 local ALWAYS = os.getenv("PT_MUTATE") == "healhintalways"
 LoopInGameThreadWithDelay(150, function()
     local want = nil
     if safety.active() or ALWAYS then
         local pc = UEHelpers.GetPlayerController()
         local target = valid(pc) and os.clock() >= readyAt and partnerInReach(pc)
-        if ALWAYS or target then want = "[H] Patch up " .. (target and ov.nameOf(target) or ov.other()) end
+        if ALWAYS or target then want = "[" .. common.keybind("heal") .. "] Patch up " .. (target and ov.nameOf(target) or ov.other()) end
     end
     ov.hint(want)
 end)

@@ -1,7 +1,7 @@
 // Pacific Together launcher. C# 5 (the .NET Framework csc every Windows has), WinForms, no dependencies.
 // Install logic stays in install.ps1; this app only drives it and shows the bundled texts. A release is a zip: this exe next to
 // install.ps1, the docs and game/. No embedded payload: Defender flagged the 0.9.0 exe that unpacked DLLs (Wacatac.C!ml).
-// Test flags: --shot <png> [--tab 0-3] [--scale 1.5] renders the window to a PNG and exits.
+// Test flags: --shot <png> [--tab 0-4] [--scale 1.5] [--lang en|zh] renders the window to a PNG and exits.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -27,13 +27,25 @@ static class Pal
         Teal = Color.FromArgb(0x5C, 0xB5, 0xAC), Amber = Color.FromArgb(0xE6, 0xAE, 0x3E), Rust = Color.FromArgb(0xD0, 0x6A, 0x45);
 }
 
+static class Loc
+{
+    public static string Lang = "en";
+    public static bool Zh { get { return Lang == "zh"; } }
+    public static string T(string en, string zh) { return Zh ? zh : en; }
+}
+
 static class UI
 {
     public static float Px = 1f;     // device pixels per 96-dpi pixel, times the test scale
     public static float Pt = 1f;     // test scale for font sizes (the OS scales points by itself)
     public static int S(int v) { return (int)Math.Round(v * Px); }
-    public static Font Head(float pt, bool bold) { return Make("Bahnschrift SemiBold", "Segoe UI Semibold", pt, bold ? FontStyle.Bold : FontStyle.Regular); }
-    public static Font Body(float pt) { return Make("Segoe UI", "Arial", pt, FontStyle.Regular); }
+    public static Font Head(float pt, bool bold)
+    {
+        return Loc.Zh
+            ? Make("Microsoft YaHei UI", "Microsoft YaHei", pt, bold ? FontStyle.Bold : FontStyle.Regular)
+            : Make("Bahnschrift SemiBold", "Segoe UI Semibold", pt, bold ? FontStyle.Bold : FontStyle.Regular);
+    }
+    public static Font Body(float pt) { return Loc.Zh ? Make("Microsoft YaHei UI", "Microsoft YaHei", pt, FontStyle.Regular) : Make("Segoe UI", "Arial", pt, FontStyle.Regular); }
     public static Font Mono(float pt) { return Make("Consolas", "Courier New", pt, FontStyle.Regular); }
     static Font Make(string a, string b, float pt, FontStyle st)
     {
@@ -43,6 +55,22 @@ static class UI
 }
 
 enum Kind { Normal, Primary, Danger, Tab }
+
+static class HotkeyCheck
+{
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    const int Id = 0x7FFF;
+    // 0 = the key can be registered, 1 = another program already registered it globally, 2 = could not check
+    public static int Check(IntPtr hwnd, int vk)
+    {
+        if (!RegisterHotKey(hwnd, Id, 0, (uint)vk)) return Marshal.GetLastWin32Error() == 1409 ? 1 : 2;
+        UnregisterHotKey(hwnd, Id);
+        return 0;
+    }
+}
 
 class PtButton : Button
 {
@@ -92,7 +120,8 @@ class Header : Control
         using (var f = UI.Head(24f, false))
             TextRenderer.DrawText(g, "PACIFIC TOGETHER", f, new Point(pad, UI.S(10)), Pal.Text, TextFormatFlags.NoPadding);
         using (var f = UI.Body(9f))
-            TextRenderer.DrawText(g, "TWO-PLAYER CO-OP FOR PACIFIC DRIVE  ·  ONLINE  ·  DEV PREVIEW", f, new Point(pad + UI.S(2), UI.S(52)), Pal.Teal, TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, Loc.T("TWO-PLAYER CO-OP FOR PACIFIC DRIVE  ·  ONLINE  ·  DEV PREVIEW", "PACIFIC DRIVE 双人联机  ·  在线  ·  开发预览"),
+                f, new Point(pad + UI.S(2), UI.S(52)), Pal.Teal, TextFormatFlags.NoPadding);
         using (var f = UI.Mono(9.5f))
         {
             var sz = TextRenderer.MeasureText(g, Version, f);
@@ -157,8 +186,12 @@ class App : Form
     static readonly string baseDir = AppDomain.CurrentDomain.BaseDirectory;  // the unzipped package
     static readonly string Data = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "", "PacificTogether");
     static readonly string Archive = Path.Combine(Data, "logs");  // UE4SS.log of earlier runs (the game empties it at every start)
-    readonly string settingsFile = Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? "", @"PacificTogether\launcher.txt");  // line 1 folder, 2 IP, 3 host|join
+    static readonly string settingsFile = Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? "", @"PacificTogether\launcher.txt");  // line 1 folder, 2 IP, 3 host|join, 4 steam|direct, 5-8 key binds, 9 language
+    static bool langForced;
     TextBox folder, ip, output;
+    TextBox rescueKey, unstickKey, pingKey, healKey;
+    Label hotkeyStatus;
+    Label[] hotkeyStates;
     RadioButton rHost, rJoin;
     CheckBox throughSteam;
     Label status, versions;
@@ -166,6 +199,16 @@ class App : Form
     readonly List<PtButton> tabs = new List<PtButton>();
     readonly List<Control> pages = new List<Control>();
     bool busy;
+    int currentTab;
+    public bool Restart;
+    public int RestartTab;
+    ComboBox langBox;
+    static readonly string[] BindNames = { "rescue", "unstick", "ping", "heal" };
+    static readonly string[] BindDefaults = { "F9", "F8", "MiddleMouseButton", "H" };
+    static readonly string[] DigitKeys = { "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" };
+    static readonly string[] NumPadKeys = { "NumPadZero", "NumPadOne", "NumPadTwo", "NumPadThree", "NumPadFour", "NumPadFive", "NumPadSix", "NumPadSeven", "NumPadEight", "NumPadNine" };
+    static readonly Dictionary<string, string> KnownKeys = BuildKnownKeys();
+    static readonly Dictionary<string, int> KnownVks = BuildKnownVks();
 
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
 
@@ -174,30 +217,47 @@ class App : Form
 
     public App(int startTab)
     {
+        LoadLanguage();
         Text = "Pacific Together"; BackColor = Pal.Bg; ForeColor = Pal.Text; Font = UI.Body(10f);
         AutoScaleMode = AutoScaleMode.None; StartPosition = FormStartPosition.Manual;
         ClientSize = new Size(UI.S(880), UI.S(660)); MinimumSize = new Size(UI.S(760), UI.S(620));
 
-        var header = new Header { Dock = DockStyle.Top, Height = UI.S(86), Version = "v" + Regex.Replace(BundledVersion(), "^PacificTogether-", "") };
+        var header = new Header { Dock = DockStyle.Top, Height = UI.S(86), Version = "v" + Regex.Replace(BundledVersion() ?? "dev", "^PacificTogether-", "") };
         var tabRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = UI.S(48), BackColor = Pal.Bg, Padding = new Padding(UI.S(16), UI.S(4), 0, 0), WrapContents = false };
         var foot = new Panel { Dock = DockStyle.Bottom, Height = UI.S(36), BackColor = Pal.Panel };
-        versions = new Label { Dock = DockStyle.Fill, ForeColor = Pal.Dim, Font = UI.Mono(9f), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(UI.S(24), 0, 0, 0) };
-        foot.Controls.Add(versions);
+        versions = new Label { Dock = DockStyle.Fill, ForeColor = Pal.Dim, Font = Loc.Zh ? UI.Body(9f) : UI.Mono(8.5f), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(UI.S(20), 0, 0, 0), AutoEllipsis = true };
+        var footRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Pal.Panel, Margin = new Padding(0) };
+        footRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var langPanel = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Pal.Panel, Margin = new Padding(0), Padding = new Padding(0) };
+        var langLabel = new Label { Text = Loc.T("Language:", "语言："), AutoSize = true, ForeColor = Pal.Dim, Font = UI.Body(9f), Margin = new Padding(0, UI.S(7), UI.S(6), 0) };
+        langBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Pal.Bg, ForeColor = Pal.Text, Font = UI.Body(9f), Width = UI.S(96), DrawMode = DrawMode.OwnerDrawFixed, IntegralHeight = false, Margin = new Padding(0, UI.S(3), UI.S(14), 0) };
+        langBox.Items.Add("English"); langBox.Items.Add("中文");
+        langBox.SelectedIndex = Loc.Zh ? 1 : 0;
+        langBox.DrawItem += LangDraw;
+        langBox.SelectedIndexChanged += delegate { ChangeLanguage(langBox.SelectedIndex == 1 ? "zh" : "en"); };
+        langPanel.Controls.Add(langLabel); langPanel.Controls.Add(langBox);
+        footRow.Controls.Add(versions, 0, 0); footRow.Controls.Add(langPanel, 1, 0);
+        foot.Controls.Add(footRow);
         var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(UI.S(24), UI.S(8), UI.S(24), UI.S(8)) };
 
         pages.Add(BuildPlay());
         var news = new DocView(); pages.Add(news);
         var limits = new DocView(); pages.Add(limits);
         var guide = new DocView(); pages.Add(guide);
-        news.Render(ReadFile("CHANGELOG.md", "CHANGELOG.md is missing next to the app."));
+        pages.Add(BuildHotkeys());
+        news.Render(Doc("CHANGELOG.md", "CHANGELOG.zh.md"));
         limits.Render(LimitsMarkdown());
-        guide.Render(ReadFile("GUIDE.md", "GUIDE.md is missing next to the app."));
+        guide.Render(Doc("GUIDE.md", "GUIDE.zh.md"));
 
-        string[] names = { "&Play", "What's &new", "&Known limitations", "Playtester &guide" };
-        for (int i = 0; i < 4; i++)
+        string[] names = Loc.Zh
+            ? new[] { "游戏", "更新内容", "已知限制", "测试指南", "热键" }
+            : new[] { "&Play", "What's &new", "&Known limitations", "Playtester &guide", "&Hotkeys" };
+        int[] widths = { 80, 130, 190, 170, 100 };
+        for (int i = 0; i < names.Length; i++)
         {
             int idx = i;
-            var t = new PtButton(names[i], Kind.Tab) { Size = new Size(UI.S(i == 2 ? 190 : i == 3 ? 170 : i == 1 ? 130 : 80), UI.S(40)), Margin = new Padding(0, 0, UI.S(8), 0) };
+            var t = new PtButton(names[i], Kind.Tab) { Size = new Size(UI.S(widths[i]), UI.S(40)), Margin = new Padding(0, 0, UI.S(8), 0) };
             t.Click += delegate { ShowTab(idx); };
             tabs.Add(t); tabRow.Controls.Add(t);
             pages[i].Dock = DockStyle.Fill; body.Controls.Add(pages[i]);
@@ -222,7 +282,43 @@ class App : Form
 
     void ShowTab(int i)
     {
+        currentTab = i;
         for (int k = 0; k < pages.Count; k++) { pages[k].Visible = k == i; tabs[k].Selected = k == i; tabs[k].Invalidate(); }
+        if (i == 4 && hotkeyStates != null) UpdateHotkeyCheck();
+    }
+
+    // ---- language ----
+    static bool IsLanguage(string v) { v = v.Trim(); return v == "en" || v == "zh"; }
+    static string ReadLanguage()
+    {
+        try
+        {
+            var s = File.ReadAllLines(settingsFile);
+            if (s.Length >= 10) return s[9].Trim() == "zh" ? "zh" : "en";
+            if (s.Length == 9 && IsLanguage(s[8])) return s[8].Trim();
+        }
+        catch { }
+        return "en";
+    }
+    static void LoadLanguage() { if (!langForced) Loc.Lang = ReadLanguage(); }
+    public static void ForceLanguage(string l) { Loc.Lang = l == "zh" ? "zh" : "en"; langForced = true; }
+
+    void LangDraw(object s, DrawItemEventArgs e)
+    {
+        if (e.Index < 0) return;
+        bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+        using (var b = new SolidBrush(sel ? Pal.Panel : Pal.Bg)) e.Graphics.FillRectangle(b, e.Bounds);
+        TextRenderer.DrawText(e.Graphics, langBox.Items[e.Index].ToString(), langBox.Font, e.Bounds, Pal.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPadding);
+    }
+
+    void ChangeLanguage(string lang)
+    {
+        if (lang == Loc.Lang) return;
+        Loc.Lang = lang;
+        SaveSettings();
+        RestartTab = currentTab;
+        Restart = true;
+        Close();
     }
 
     Control BuildPlay()
@@ -231,14 +327,14 @@ class App : Form
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         Action<Control, SizeType, float> row = (c, st, h) => { t.RowStyles.Add(new RowStyle(st, h)); t.Controls.Add(c, 0, t.RowCount); t.RowCount++; c.Dock = c is Label ? DockStyle.None : DockStyle.Fill; };
 
-        row(Cap("GAME FOLDER  (THE ONE WITH PENDRIVERPRO IN IT)"), SizeType.AutoSize, 0);
+        row(Cap(Loc.T("GAME FOLDER  (THE ONE WITH PENDRIVERPRO IN IT)", "游戏文件夹（包含 PENDRIVERPRO 的那个）")), SizeType.AutoSize, 0);
         var fr = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Height = UI.S(34), Margin = new Padding(0) };
         fr.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); fr.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, UI.S(110)));
         folder = Box(); folder.Margin = new Padding(0, 0, UI.S(8), 0);
-        browse = new PtButton("&Browse...", Kind.Normal) { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        browse = new PtButton(Loc.T("&Browse...", "浏览(&B)..."), Kind.Normal) { Dock = DockStyle.Fill, Margin = new Padding(0) };
         browse.Click += delegate
         {
-            using (var d = new FolderBrowserDialog { Description = "Select the Pacific Drive folder", SelectedPath = folder.Text })
+            using (var d = new FolderBrowserDialog { Description = Loc.T("Select the Pacific Drive folder", "选择 Pacific Drive 文件夹"), SelectedPath = folder.Text })
                 if (d.ShowDialog(this) == DialogResult.OK) folder.Text = d.SelectedPath;
         };
         fr.Controls.Add(folder, 0, 0); fr.Controls.Add(browse, 1, 0);
@@ -246,29 +342,29 @@ class App : Form
         status = new Label { AutoSize = true, ForeColor = Pal.Dim, Margin = new Padding(0, UI.S(4), 0, 0) };
         row(status, SizeType.AutoSize, 0);
 
-        row(Cap("HOW ARE YOU PLAYING?"), SizeType.AutoSize, 0);
-        rHost = new RadioButton { Text = "I am the &host: I load my save and my friend joins me", AutoSize = true, ForeColor = Pal.Text, Checked = true, Margin = new Padding(0, 0, 0, UI.S(6)), Font = UI.Body(10.5f) };
+        row(Cap(Loc.T("HOW ARE YOU PLAYING?", "你的游玩方式？")), SizeType.AutoSize, 0);
+        rHost = new RadioButton { Text = Loc.T("I am the &host: I load my save and my friend joins me", "我是主机(&H)：我加载存档，朋友加入我"), AutoSize = true, ForeColor = Pal.Text, Checked = true, Margin = new Padding(0, 0, 0, UI.S(6)), Font = UI.Body(10.5f) };
         // both radios share one container so they exclude each other
         var jr = new TableLayoutPanel { ColumnCount = 2, RowCount = 2, Margin = new Padding(0) };
         jr.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); jr.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         jr.RowStyles.Add(new RowStyle(SizeType.Absolute, UI.S(32))); jr.RowStyles.Add(new RowStyle(SizeType.Absolute, UI.S(38)));
         rHost.Anchor = AnchorStyles.Left; jr.Controls.Add(rHost, 0, 0); jr.SetColumnSpan(rHost, 2);
-        rJoin = new RadioButton { Text = "I am the &guest: join host address", AutoSize = true, ForeColor = Pal.Text, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, UI.S(12), 0), Font = UI.Body(10.5f) };
+        rJoin = new RadioButton { Text = Loc.T("I am the &guest: join host address", "我是客机(&G)：加入主机地址"), AutoSize = true, ForeColor = Pal.Text, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, UI.S(12), 0), Font = UI.Body(10.5f) };
         ip = Box(); ip.Margin = new Padding(0); ip.Anchor = AnchorStyles.Left | AnchorStyles.Right; ip.Dock = DockStyle.None; ip.Width = UI.S(300);
         jr.Controls.Add(rJoin, 0, 1); jr.Controls.Add(ip, 1, 1);
         row(jr, SizeType.Absolute, UI.S(70));
         rJoin.CheckedChanged += delegate { ip.Enabled = rJoin.Checked; if (rJoin.Checked && !busy) ip.Focus(); };
         ip.Enabled = false;
 
-        throughSteam = new CheckBox { Text = "Launch through Steam", AutoSize = true, ForeColor = Pal.Text, Font = UI.Body(10.5f) };
+        throughSteam = new CheckBox { Text = Loc.T("Launch through Steam", "通过 Steam 启动"), AutoSize = true, ForeColor = Pal.Text, Font = UI.Body(10.5f) };
         row(throughSteam, SizeType.Absolute, UI.S(28));
 
         var bf = new FlowLayoutPanel { Height = UI.S(52), WrapContents = false, Margin = new Padding(0, UI.S(14), 0, 0) };
-        install = new PtButton("In&stall && play", Kind.Primary) { Size = new Size(UI.S(190), UI.S(44)), Margin = new Padding(0, 0, UI.S(10), 0) };
+        install = new PtButton(Loc.T("In&stall && play", "安装并启动(&S)"), Kind.Primary) { Size = new Size(UI.S(190), UI.S(44)), Margin = new Padding(0, 0, UI.S(10), 0) };
         install.Font = UI.Head(12f, false);
-        uninstall = new PtButton("&Uninstall", Kind.Danger) { Size = new Size(UI.S(110), UI.S(44)), Margin = new Padding(0, 0, UI.S(10), 0) };
-        openLogs = new PtButton("Open &log folder", Kind.Normal) { Size = new Size(UI.S(150), UI.S(44)), Margin = new Padding(0, 0, UI.S(10), 0) };
-        collect = new PtButton("&Copy logs", Kind.Normal) { Size = new Size(UI.S(130), UI.S(44)), Margin = new Padding(0) };
+        uninstall = new PtButton(Loc.T("&Uninstall", "卸载(&U)"), Kind.Danger) { Size = new Size(UI.S(110), UI.S(44)), Margin = new Padding(0, 0, UI.S(10), 0) };
+        openLogs = new PtButton(Loc.T("Open &log folder", "打开日志文件夹(&L)"), Kind.Normal) { Size = new Size(UI.S(150), UI.S(44)), Margin = new Padding(0, 0, UI.S(10), 0) };
+        collect = new PtButton(Loc.T("&Copy logs", "复制日志(&C)"), Kind.Normal) { Size = new Size(UI.S(130), UI.S(44)), Margin = new Padding(0) };
         bf.Controls.AddRange(new Control[] { install, uninstall, openLogs, collect });
         row(bf, SizeType.Absolute, UI.S(66));
         install.Click += delegate { DoInstall(); };
@@ -276,14 +372,323 @@ class App : Form
         openLogs.Click += delegate { OpenLogs(); };
         collect.Click += delegate { CollectLogs(); };
 
-        output = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = Pal.Panel, ForeColor = Pal.Dim, BorderStyle = BorderStyle.None, Font = UI.Mono(9.5f), Margin = new Padding(0, UI.S(6), 0, 0), Text = "Installer output shows up here." };
+        output = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = Pal.Panel, ForeColor = Pal.Dim, BorderStyle = BorderStyle.None, Font = UI.Mono(9.5f), Margin = new Padding(0, UI.S(6), 0, 0), Text = Loc.T("Installer output shows up here.", "安装器输出会显示在这里。") };
         row(output, SizeType.Percent, 100);
         t.Dock = DockStyle.Fill;
         return t;
     }
 
+    // ---- hotkeys ----
+    static Dictionary<string, string> BuildKnownKeys()
+    {
+        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Action<string> add = n => d[n] = n;
+        for (int i = 1; i <= 12; i++) add("F" + i);
+        for (char c = 'A'; c <= 'Z'; c++) add(c.ToString());
+        foreach (var n in DigitKeys) add(n);
+        foreach (var n in NumPadKeys) add(n);
+        foreach (var n in new[] { "SpaceBar", "Enter", "Tab", "BackSpace", "Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Pause",
+            "Up", "Down", "Left", "Right", "LeftShift", "RightShift", "LeftControl", "RightControl", "LeftAlt", "RightAlt",
+            "CapsLock", "NumLock", "ScrollLock", "PrintScreen",
+            "LeftMouseButton", "RightMouseButton", "MiddleMouseButton", "ThumbMouseButton", "ThumbMouseButton2",
+            "MouseScrollUp", "MouseScrollDown" }) add(n);
+        return d;
+    }
+
+    // Windows virtual-key codes for the keyboard keys a user can bind (mouse keys can't be checked this way)
+    static Dictionary<string, int> BuildKnownVks()
+    {
+        var d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 1; i <= 12; i++) d["F" + i] = 0x70 + i - 1;
+        for (char c = 'A'; c <= 'Z'; c++) d[c.ToString()] = (int)c;
+        for (int i = 0; i < DigitKeys.Length; i++) d[DigitKeys[i]] = 0x30 + i;
+        for (int i = 0; i < NumPadKeys.Length; i++) d[NumPadKeys[i]] = 0x60 + i;
+        d["SpaceBar"] = 0x20; d["Enter"] = 0x0D; d["Tab"] = 0x09; d["BackSpace"] = 0x08;
+        d["Insert"] = 0x2D; d["Delete"] = 0x2E; d["Home"] = 0x24; d["End"] = 0x23;
+        d["PageUp"] = 0x21; d["PageDown"] = 0x22; d["Pause"] = 0x13;
+        d["Up"] = 0x26; d["Down"] = 0x28; d["Left"] = 0x25; d["Right"] = 0x27;
+        d["LeftShift"] = 0xA0; d["RightShift"] = 0xA1; d["LeftControl"] = 0xA2; d["RightControl"] = 0xA3;
+        d["LeftAlt"] = 0xA4; d["RightAlt"] = 0xA5;
+        d["CapsLock"] = 0x14; d["NumLock"] = 0x90; d["ScrollLock"] = 0x91; d["PrintScreen"] = 0x2C;
+        return d;
+    }
+
+    static int VkOf(string canon) { int v; return KnownVks.TryGetValue(canon, out v) ? v : 0; }
+
+    // Check each row without changing the settings: 0 = free, 1 = another program's global hotkey, 2 = can't check.
+    int UpdateHotkeyCheck()
+    {
+        if (hotkeyStates == null) return 0;
+        var boxes = new[] { rescueKey, unstickKey, pingKey, healKey };
+        var canon = new string[boxes.Length];
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < boxes.Length; i++)
+        {
+            string c;
+            canon[i] = KnownKeys.TryGetValue(boxes[i].Text.Trim(), out c) ? c : null;
+            if (canon[i] != null) { int n; counts.TryGetValue(canon[i], out n); counts[canon[i]] = n + 1; }
+        }
+        int conflicts = 0;
+        for (int i = 0; i < boxes.Length; i++)
+        {
+            var lbl = hotkeyStates[i];
+            if (lbl == null) continue;
+            string text; Color color;
+            if (canon[i] == null) { text = Loc.T("Unknown key", "未知按键"); color = Pal.Rust; }
+            else if (counts[canon[i]] > 1) { text = Loc.T("Duplicate key", "重复按键"); color = Pal.Rust; }
+            else
+            {
+                int vk = VkOf(canon[i]);
+                if (vk <= 0) { text = Loc.T("Not checked", "不检测"); color = Pal.Dim; }
+                else
+                {
+                    int r;
+                    try { r = HotkeyCheck.Check(Handle, vk); } catch { r = 2; }
+                    if (r == 0) { text = Loc.T("Available", "可用"); color = Pal.Teal; }
+                    else if (r == 1) { text = Loc.T("In use by another program", "已被其他程序占用"); color = Pal.Rust; conflicts++; }
+                    else { text = Loc.T("Could not check", "无法检测"); color = Pal.Dim; }
+                }
+            }
+            lbl.Text = text; lbl.ForeColor = color;
+        }
+        return conflicts;
+    }
+
+    static string CaptureName(Keys k)
+    {
+        if (k >= Keys.A && k <= Keys.Z) return k.ToString();
+        if (k >= Keys.D0 && k <= Keys.D9) return DigitKeys[k - Keys.D0];
+        if (k >= Keys.NumPad0 && k <= Keys.NumPad9) return NumPadKeys[k - Keys.NumPad0];
+        if (k >= Keys.F1 && k <= Keys.F12) return "F" + ((int)k - (int)Keys.F1 + 1);
+        switch (k)
+        {
+            case Keys.Space: return "SpaceBar";
+            case Keys.Enter: return "Enter";
+            case Keys.Tab: return "Tab";
+            case Keys.Back: return "BackSpace";
+            case Keys.Insert: return "Insert";
+            case Keys.Delete: return "Delete";
+            case Keys.Home: return "Home";
+            case Keys.End: return "End";
+            case Keys.PageUp: return "PageUp";
+            case Keys.PageDown: return "PageDown";
+            case Keys.Pause: return "Pause";
+            case Keys.Up: return "Up";
+            case Keys.Down: return "Down";
+            case Keys.Left: return "Left";
+            case Keys.Right: return "Right";
+            case Keys.CapsLock: return "CapsLock";
+            case Keys.NumLock: return "NumLock";
+            case Keys.Scroll: return "ScrollLock";
+            case Keys.PrintScreen: return "PrintScreen";
+        }
+        return null;
+    }
+
+    static string BindLabel(int i)
+    {
+        switch (i)
+        {
+            case 0: return Loc.T("Open the rescue menu", "打开救援菜单");
+            case 1: return Loc.T("Unstick controls", "重置控制");
+            case 2: return Loc.T("Ping marker", "标记位置");
+            default: return Loc.T("Patch up a partner", "治疗搭档");
+        }
+    }
+
+    string CaptureKey(string what)
+    {
+        string picked = null;
+        using (var dlg = new Form())
+        {
+            dlg.Text = Loc.T("Press a key", "按一个键"); dlg.ClientSize = new Size(UI.S(440), UI.S(160));
+            dlg.StartPosition = FormStartPosition.CenterParent; dlg.BackColor = Pal.Bg; dlg.ForeColor = Pal.Text;
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog; dlg.MaximizeBox = false; dlg.MinimizeBox = false; dlg.ShowInTaskbar = false;
+            dlg.KeyPreview = true;
+            var lbl = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Font = UI.Body(11f), ForeColor = Pal.Text,
+                Text = Loc.T("Press the key for \"" + what + "\"\nEsc cancels", "请按下“" + what + "”对应的按键\nEsc 取消") };
+            dlg.Controls.Add(lbl);
+            dlg.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                e.Handled = true; e.SuppressKeyPress = true;
+                if (e.KeyCode == Keys.Escape) { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); return; }
+                string n = CaptureName(e.KeyCode);
+                if (n == null) return;
+                picked = n; dlg.DialogResult = DialogResult.OK; dlg.Close();
+            };
+            MouseEventHandler md = delegate(object s, MouseEventArgs e)
+            {
+                string n = e.Button == MouseButtons.Left ? "LeftMouseButton" : e.Button == MouseButtons.Right ? "RightMouseButton" :
+                    e.Button == MouseButtons.Middle ? "MiddleMouseButton" : e.Button == MouseButtons.XButton1 ? "ThumbMouseButton" :
+                    e.Button == MouseButtons.XButton2 ? "ThumbMouseButton2" : null;
+                if (n == null) return;
+                picked = n; dlg.DialogResult = DialogResult.OK; dlg.Close();
+            };
+            dlg.MouseDown += md; lbl.MouseDown += md;
+            dlg.MouseWheel += delegate(object s, MouseEventArgs e) { picked = e.Delta > 0 ? "MouseScrollUp" : "MouseScrollDown"; dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+            dlg.ShowDialog(this);
+        }
+        return picked;
+    }
+
+    Control BuildHotkeys()
+    {
+        var t = new TableLayoutPanel { ColumnCount = 1, RowCount = 0, AutoScroll = false };
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        Action<Control, SizeType, float> row = (c, st, h) => { t.RowStyles.Add(new RowStyle(st, h)); t.Controls.Add(c, 0, t.RowCount); t.RowCount++; c.Dock = c is Label ? DockStyle.None : DockStyle.Fill; };
+
+        row(Cap(Loc.T("HOTKEYS  (THE MOD'S OWN KEYS; RESTART THE GAME AFTER CHANGING THEM)", "热键（模组自身的按键；修改后请重启游戏）")), SizeType.AutoSize, 0);
+
+        var grid = new TableLayoutPanel { ColumnCount = 3, RowCount = 0, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, UI.S(4), 0, 0), BackColor = Pal.Bg };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, UI.S(330)));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, UI.S(170)));
+        hotkeyStates = new Label[4];
+        Func<string, string, TextBox> add = (label, value) =>
+        {
+            var lbl = new Label { Text = label, AutoSize = true, ForeColor = Pal.Text, Font = UI.Body(10.5f), Anchor = AnchorStyles.Left, Margin = new Padding(0, UI.S(6), UI.S(12), UI.S(6)) };
+            var panel = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, UI.S(4), 0, UI.S(4)), BackColor = Pal.Bg };
+            var box = Box(); box.Dock = DockStyle.None; box.Width = UI.S(140); box.Margin = new Padding(0, UI.S(3), UI.S(8), 0); box.Text = value;
+            box.LostFocus += delegate { UpdateHotkeyCheck(); };
+            var btn = new PtButton(Loc.T("Press a key", "按一个键"), Kind.Normal) { Size = new Size(UI.S(150), UI.S(32)), Margin = new Padding(0) };
+            btn.Click += delegate { string k = CaptureKey(label); if (k != null) { box.Text = k; UpdateHotkeyCheck(); } };
+            panel.Controls.Add(box); panel.Controls.Add(btn);
+            var state = new Label { AutoSize = true, ForeColor = Pal.Dim, Font = UI.Body(9f), Anchor = AnchorStyles.Left, Margin = new Padding(UI.S(8), UI.S(8), 0, UI.S(6)), Text = Loc.T("Checking...", "检测中...") };
+            int r = grid.RowCount;
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            grid.Controls.Add(lbl, 0, r); grid.Controls.Add(panel, 1, r); grid.Controls.Add(state, 2, r); grid.RowCount++;
+            hotkeyStates[r] = state;
+            return box;
+        };
+        rescueKey = add(BindLabel(0), BindDefaults[0]);
+        unstickKey = add(BindLabel(1), BindDefaults[1]);
+        pingKey = add(BindLabel(2), BindDefaults[2]);
+        healKey = add(BindLabel(3), BindDefaults[3]);
+        row(grid, SizeType.AutoSize, 0);
+
+        var note = new Label { AutoSize = true, ForeColor = Pal.Dim, Font = UI.Body(9.5f), Margin = new Padding(0, UI.S(10), 0, 0),
+            Text = Loc.T("Use a UE key name: F1-F12, A-Z, Zero-Nine, End, Home, Insert, SpaceBar, MiddleMouseButton and so on.\nType it or use \"Press a key\". Every action needs its own key. The launcher writes keybinds.txt into the installed mod.\n\"In use by another program\" means another app registered that key as a global hotkey; mouse keys are not checked.",
+                "使用 UE 按键名：F1-F12、A-Z、Zero-Nine、End、Home、Insert、SpaceBar、MiddleMouseButton 等。\n可直接输入或点“按一个键”。每个动作需要独立的按键。启动器会把 keybinds.txt 写入已安装的模组。\n“已被其他程序占用”表示该键已被其他程序注册为全局热键；鼠标键不做检测。") };
+        row(note, SizeType.AutoSize, 0);
+
+        var bf = new FlowLayoutPanel { Height = UI.S(48), WrapContents = false, Margin = new Padding(0, UI.S(10), 0, 0) };
+        var save = new PtButton(Loc.T("&Save hotkeys", "保存热键(&S)"), Kind.Primary) { Size = new Size(UI.S(160), UI.S(40)), Margin = new Padding(0, 0, UI.S(10), 0) };
+        var reset = new PtButton(Loc.T("&Reset defaults", "恢复默认(&R)"), Kind.Normal) { Size = new Size(UI.S(160), UI.S(40)), Margin = new Padding(0) };
+        var check = new PtButton(Loc.T("&Check again", "重新检测(&C)"), Kind.Normal) { Size = new Size(UI.S(140), UI.S(40)), Margin = new Padding(UI.S(10), 0, 0, 0) };
+        bf.Controls.Add(save); bf.Controls.Add(reset); bf.Controls.Add(check);
+        row(bf, SizeType.Absolute, UI.S(58));
+        save.Click += delegate { SaveHotkeys(); };
+        check.Click += delegate { UpdateHotkeyCheck(); };
+        reset.Click += delegate
+        {
+            rescueKey.Text = BindDefaults[0]; unstickKey.Text = BindDefaults[1]; pingKey.Text = BindDefaults[2]; healKey.Text = BindDefaults[3];
+            UpdateHotkeyCheck();
+            hotkeyStatus.ForeColor = Pal.Dim; hotkeyStatus.Text = Loc.T("Defaults shown. Save to keep them.", "已填入默认值。保存后生效。");
+        };
+
+        hotkeyStatus = new Label { AutoSize = true, ForeColor = Pal.Dim, Font = UI.Body(9.5f), Margin = new Padding(0, UI.S(4), 0, 0), Text = Loc.T("Changing a key here only affects this PC's mod.", "在这里修改按键只影响本机的模组。") };
+        row(hotkeyStatus, SizeType.AutoSize, 0);
+
+        t.Dock = DockStyle.Fill;
+        return t;
+    }
+
+    bool NormalizeHotkeys(out string problem)
+    {
+        var boxes = new[] { rescueKey, unstickKey, pingKey, healKey };
+        var seen = new List<string>();
+        for (int i = 0; i < boxes.Length; i++)
+        {
+            string raw = boxes[i].Text.Trim(), canon;
+            if (!KnownKeys.TryGetValue(raw, out canon))
+            {
+                problem = Loc.T("Unknown key \"" + raw + "\" for \"" + BindLabel(i) + "\". Use a key name like F9, End, H or MiddleMouseButton.",
+                    "未知按键“" + raw + "”（用于“" + BindLabel(i) + "”）。请使用 F9、End、H 或 MiddleMouseButton 这样的按键名。");
+                return false;
+            }
+            if (seen.Contains(canon))
+            {
+                problem = Loc.T("Each action needs its own key: " + canon + " is used more than once.", "每个动作需要独立的按键：" + canon + " 被使用了多次。");
+                return false;
+            }
+            seen.Add(canon); boxes[i].Text = canon;
+        }
+        problem = null; return true;
+    }
+
+    string[] CurrentKeybinds() { return new[] { rescueKey.Text.Trim(), unstickKey.Text.Trim(), pingKey.Text.Trim(), healKey.Text.Trim() }; }
+
+    bool WriteKeybinds()
+    {
+        try
+        {
+            if (!Directory.Exists(ModDir)) return false;
+            var hk = CurrentKeybinds();
+            var lines = new List<string> { "# Pacific Together key binds (UE key names). Written by the launcher; restart the game after changing them." };
+            for (int i = 0; i < BindNames.Length; i++) lines.Add(BindNames[i] + "=" + hk[i]);
+            File.WriteAllLines(KeybindsPath, lines.ToArray(), new UTF8Encoding(false));
+            return true;
+        }
+        catch { return false; }
+    }
+
+    string[] LoadKeybindsFile()
+    {
+        var hk = (string[])BindDefaults.Clone();
+        try
+        {
+            if (!File.Exists(KeybindsPath)) return hk;
+            foreach (var line in File.ReadAllLines(KeybindsPath))
+            {
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = line.Substring(0, eq).Trim(), val = line.Substring(eq + 1).Trim();
+                for (int i = 0; i < BindNames.Length; i++)
+                    if (key == BindNames[i] && val.Length > 0) hk[i] = val;
+            }
+        }
+        catch { }
+        return hk;
+    }
+
+    void SaveHotkeys()
+    {
+        if (busy) return;
+        string problem;
+        if (!NormalizeHotkeys(out problem)) { hotkeyStatus.ForeColor = Pal.Rust; hotkeyStatus.Text = problem; return; }
+        int conflicts = UpdateHotkeyCheck();
+        SaveSettings();
+        bool wrote = WriteKeybinds();
+        if (conflicts > 0)
+        {
+            hotkeyStatus.ForeColor = Pal.Amber;
+            hotkeyStatus.Text = Loc.T("Saved, but " + conflicts + " key(s) are already used by another program. Pick different keys or change that program's hotkey.",
+                "已保存，但有 " + conflicts + " 个按键已被其他程序占用。请换一个按键，或修改那个程序的热键。");
+        }
+        else
+        {
+            hotkeyStatus.ForeColor = Pal.Teal;
+            hotkeyStatus.Text = wrote
+                ? Loc.T("Saved to the mod's keybinds.txt. Restart the game to apply.", "已写入模组的 keybinds.txt。重启游戏后生效。")
+                : Loc.T("Saved. keybinds.txt will be written when the game is installed or launched from the Play tab.", "已保存。安装或从“游戏”页启动时会写入 keybinds.txt。");
+        }
+    }
+
     // ---- paths and versions ----
     string Bin { get { return Path.Combine(folder.Text.Trim(), @"PenDriverPro\Binaries\Win64"); } }
+    string ModDir { get { return Path.Combine(Bin, @"ue4ss\Mods\PacificTogether"); } }
+    string KeybindsPath { get { return Path.Combine(ModDir, "keybinds.txt"); } }
+    string LanguagePath { get { return Path.Combine(ModDir, "language.txt"); } }
+    bool WriteLanguage()
+    {
+        try
+        {
+            if (!Directory.Exists(ModDir)) return false;
+            File.WriteAllText(LanguagePath, Loc.Lang + "\r\n", new UTF8Encoding(false));
+            return true;
+        }
+        catch { return false; }
+    }
     string Stamp(string root) { try { return File.ReadAllText(Path.Combine(root, @"ue4ss\Mods\PacificTogether\version.txt")).Trim(); } catch { return null; } }
     string BundledVersion() { return Stamp(Path.Combine(baseDir, "game")) ?? "dev"; }
     bool GameOk { get { return File.Exists(Path.Combine(Bin, "PenDriverPro-Win64-Shipping.exe")); } }
@@ -291,24 +696,37 @@ class App : Form
     void Refresh2()
     {
         bool ok = GameOk;
-        status.Text = ok ? "Pacific Drive found." : "No Pacific Drive here. Browse to the folder that contains PenDriverPro.";
+        status.Text = ok ? Loc.T("Pacific Drive found.", "已找到 Pacific Drive。") : Loc.T("No Pacific Drive here. Browse to the folder that contains PenDriverPro.", "这里没有 Pacific Drive。请浏览到包含 PenDriverPro 的文件夹。");
         status.ForeColor = ok ? Pal.Teal : Pal.Rust;
         var inst = ok ? Stamp(Bin) : null;
         var mine = BundledVersion();
-        versions.Text = "This download: " + mine + "     Installed: " + (inst ?? "not installed") + (inst != null && inst != mine ? "  (will be updated)" : "");
+        versions.Text = Loc.T("Download: ", "本次下载：") + mine + Loc.T("   Installed: ", "　已安装：") + (inst ?? Loc.T("not installed", "未安装"))
+            + (inst != null && inst != mine ? Loc.T(" (update)", "（将更新）") : "");
     }
 
     string ReadFile(string name, string missing) { try { return File.ReadAllText(Path.Combine(baseDir, name), Encoding.UTF8); } catch { return missing; } }
+    string Doc(string en, string zh)
+    {
+        if (!Loc.Zh) return ReadFile(en, Loc.T(en + " is missing next to the app.", "应用旁边缺少 " + en + "。"));
+        var t = ReadFile(zh, null);
+        if (t != null) return t;
+        return ReadFile(en, "应用旁边缺少 " + en + " / " + zh + "。");
+    }
 
     // source of truth stays tools/package/README.txt: its "What works" and "Not done yet" sections up to "Install and start"
     string LimitsMarkdown()
     {
+        if (Loc.Zh)
+        {
+            var zh = ReadFile("README.zh.txt", null);
+            if (zh != null) return zh;
+        }
         var txt = ReadFile("README.txt", null);
-        if (txt == null) return "README.txt is missing next to the app.";
+        if (txt == null) return Loc.T("README.txt is missing next to the app.", "应用旁边缺少 README.txt（或 README.zh.txt）。");
         var lines = txt.Replace("\r", "").Split('\n');
         int a = Array.FindIndex(lines, l => l.StartsWith("What works")), b = Array.FindIndex(lines, l => l.StartsWith("Install and start"));
         if (a < 0 || b < a) return string.Join("\n", lines);
-        var sb = new StringBuilder("# Known limitations\n");
+        var sb = new StringBuilder("# " + Loc.T("Known limitations", "已知限制") + "\n");
         for (int i = a; i < b; i++)
         {
             var l = lines[i];
@@ -330,10 +748,31 @@ class App : Form
         ip.Text = s[1];
         throughSteam.Checked = s[3] == "steam";
         if (s[2] == "join" || (s[2] == "" && s[1] != "")) rJoin.Checked = true;
+        // older launcher.txt: [folder, IP, mode, launch, rescue, unstick, unstick2, ping, heal, language] (10 lines)
+        // or without the language line (9 lines ending in a key). New: [.., rescue, unstick, ping, heal, language] (9 lines).
+        string[] hk = new string[BindNames.Length];
+        bool haveSaved = false;
+        if (s.Count >= 10) { hk = new[] { s[4].Trim(), s[5].Trim(), s[7].Trim(), s[8].Trim() }; haveSaved = true; }
+        else if (s.Count == 9 && IsLanguage(s[8])) { hk = new[] { s[4].Trim(), s[5].Trim(), s[6].Trim(), s[7].Trim() }; haveSaved = true; }
+        else if (s.Count >= 9) { hk = new[] { s[4].Trim(), s[5].Trim(), s[7].Trim(), s[8].Trim() }; haveSaved = true; }
+        else if (s.Count >= 8) { hk = new[] { s[4].Trim(), s[5].Trim(), s[6].Trim(), s[7].Trim() }; haveSaved = true; }
+        if (haveSaved) for (int i = 0; i < hk.Length; i++) if (hk[i].Length == 0) haveSaved = false;
+        if (!haveSaved) hk = LoadKeybindsFile();
+        else for (int i = 0; i < hk.Length; i++) { string canon; hk[i] = KnownKeys.TryGetValue(hk[i], out canon) ? canon : BindDefaults[i]; }
+        rescueKey.Text = hk[0]; unstickKey.Text = hk[1]; pingKey.Text = hk[2]; healKey.Text = hk[3];
     }
     void SaveSettings()
     {
-        try { Directory.CreateDirectory(Path.GetDirectoryName(settingsFile)); File.WriteAllLines(settingsFile, new[] { folder.Text.Trim(), ip.Text.Trim(), rJoin.Checked ? "join" : "host", throughSteam.Checked ? "steam" : "direct" }); } catch { }
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(settingsFile));
+            var lines = new List<string> { folder.Text.Trim(), ip.Text.Trim(), rJoin.Checked ? "join" : "host", throughSteam.Checked ? "steam" : "direct" };
+            lines.AddRange(CurrentKeybinds());
+            lines.Add(Loc.Lang);
+            File.WriteAllLines(settingsFile, lines.ToArray());
+            WriteLanguage();
+        }
+        catch { }
     }
     string FindGame()
     {
@@ -371,8 +810,8 @@ class App : Form
     void Execute(string extra, string doneOk, bool launch)
     {
         var script = Path.Combine(baseDir, "install.ps1");
-        if (!File.Exists(script)) { Fail("Installer files are missing. Extract the whole Pacific Together zip to a folder and start PacificTogether.exe from there."); return; }
-        if (!GameOk) { Fail("Pick the folder that contains PenDriverPro first."); return; }
+        if (!File.Exists(script)) { Fail(Loc.T("Installer files are missing. Extract the whole Pacific Together zip to a folder and start PacificTogether.exe from there.", "安装器文件缺失。请把整个 Pacific Together 压缩包解压到文件夹后，从那里启动 PacificTogether.exe。")); return; }
+        if (!GameOk) { Fail(Loc.T("Pick the folder that contains PenDriverPro first.", "请先选择包含 PenDriverPro 的文件夹。")); return; }
         output.Clear(); SetBusy(true);
         var path = folder.Text.Trim();
         ThreadPool.QueueUserWorkItem(delegate
@@ -382,7 +821,8 @@ class App : Form
             BeginInvoke(new Action(delegate
             {
                 SetBusy(false); Refresh2();
-                if (code != 0) { Fail("The installer stopped. Read its message in the box below."); return; }
+                if (code != 0) { Fail(Loc.T("The installer stopped. Read its message in the box below.", "安装器已停止。请查看下方文本框中的信息。")); return; }
+                WriteKeybinds(); WriteLanguage();
                 Log(doneOk);
                 if (launch) StartGame();
             }));
@@ -401,7 +841,7 @@ class App : Form
     {
         if (!useSteam) return new ProcessStartInfo(Path.Combine(bin, "PenDriverPro-Win64-Shipping.exe")) { WorkingDirectory = bin };
         var steam = SteamExe();
-        if (steam == null) throw new InvalidOperationException("Steam was not found. Disable 'Launch through Steam' to start the selected copy directly.");
+        if (steam == null) throw new InvalidOperationException(Loc.T("Steam was not found. Disable 'Launch through Steam' to start the selected copy directly.", "未找到 Steam。请关闭“通过 Steam 启动”，直接启动所选的游戏副本。"));
         return new ProcessStartInfo(steam, "-applaunch 1458140") { WorkingDirectory = Path.GetDirectoryName(steam) };
     }
     void StartGame()
@@ -410,9 +850,9 @@ class App : Form
         try
         {
             Process.Start(GameStartInfo(Bin, throughSteam.Checked));
-            Log(throughSteam.Checked ? "Starting Pacific Drive through Steam." : "Starting the selected Pacific Drive copy directly.");
+            Log(throughSteam.Checked ? Loc.T("Starting Pacific Drive through Steam.", "正在通过 Steam 启动 Pacific Drive。") : Loc.T("Starting the selected Pacific Drive copy directly.", "正在直接启动所选的 Pacific Drive 副本。"));
         }
-        catch (Exception ex) { Fail("Could not start the game: " + ex.Message); }
+        catch (Exception ex) { Fail(Loc.T("Could not start the game: ", "无法启动游戏：") + ex.Message); }
     }
 
     static bool GameRunning() { return Process.GetProcessesByName("PenDriverPro-Win64-Shipping").Length > 0; }
@@ -434,23 +874,26 @@ class App : Form
     void DoInstall()
     {
         var addr = ip.Text.Trim();
-        if (rJoin.Checked && !AddrOk.IsMatch(addr)) { Fail("Type the host's address (for example 100.64.1.2) in the Join box."); ip.Focus(); return; }
+        if (rJoin.Checked && !AddrOk.IsMatch(addr)) { Fail(Loc.T("Type the host's address (for example 100.64.1.2) in the Join box.", "请在加入地址框中输入主机地址（例如 100.64.1.2）。")); ip.Focus(); return; }
+        string problem;
+        if (!NormalizeHotkeys(out problem)) { Fail(problem); ShowTab(4); return; }
         SaveSettings();
-        Execute(rJoin.Checked ? "-Join \"" + addr + "\"" : "", "Done.", true);
+        Execute(rJoin.Checked ? "-Join \"" + addr + "\"" : "", Loc.T("Done.", "完成。"), true);
     }
 
     void DoUninstall()
     {
-        if (MessageBox.Show(this, "Remove UE4SS and the mod from this game folder?\nThis deletes the whole ue4ss folder, including other UE4SS mods. Your saves are not touched.",
-            "Uninstall", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
-        Execute("-Uninstall", "Done.", false);
+        if (MessageBox.Show(this, Loc.T("Remove UE4SS and the mod from this game folder?\nThis deletes the whole ue4ss folder, including other UE4SS mods. Your saves are not touched.",
+                "要从这个游戏文件夹移除 UE4SS 和模组吗？\n这会删除整个 ue4ss 文件夹，包括其他 UE4SS 模组。你的存档不会受影响。"),
+            Loc.T("Uninstall", "卸载"), MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+        Execute("-Uninstall", Loc.T("Done.", "完成。"), false);
     }
 
     // ---- logs ----
     void OpenLogs()
     {
         var d = Path.Combine(Bin, "ue4ss");
-        if (!Directory.Exists(d)) { Fail("Nothing installed in this game folder yet, so there are no logs."); return; }
+        if (!Directory.Exists(d)) { Fail(Loc.T("Nothing installed in this game folder yet, so there are no logs.", "这个游戏文件夹中还什么都没安装，所以没有日志。")); return; }
         Process.Start("explorer.exe", "\"" + d + "\"");
     }
 
@@ -493,7 +936,7 @@ class App : Form
             take(Path.Combine(Bin, @"ue4ss\UE4SS.log"), @"ue4ss\UE4SS.log");
             if (Directory.Exists(Archive)) foreach (var f in Directory.GetFiles(Archive, "UE4SS-*.log")) take(f, @"ue4ss\earlier\" + Path.GetFileName(f));
             if (Directory.Exists(mod))
-                foreach (var f in Directory.GetFiles(mod).Where(f => Regex.IsMatch(Path.GetFileName(f), @"^(run-\d+\.log|runs\.txt|version\.txt|join\.txt|performance\.txt)$")))
+                foreach (var f in Directory.GetFiles(mod).Where(f => Regex.IsMatch(Path.GetFileName(f), @"^(run-\d+\.log|runs\.txt|version\.txt|join\.txt|performance\.txt|keybinds\.txt|language\.txt)$")))
                     take(f, @"ue4ss\" + Path.GetFileName(f));
             take(Path.Combine(Bin, @"ue4ss\UE4SS-settings.ini"), @"ue4ss\UE4SS-settings.ini");
 
@@ -514,15 +957,15 @@ class App : Form
             take(Path.Combine(saved, @"Config\Windows\GameUserSettings.ini"), @"saves\GameUserSettings.ini");
 
             File.WriteAllText(Path.Combine(tmp, "system.txt"), SystemInfo());
-            if (n == 0) { Fail("No logs found yet. Start the game once with the mod installed."); return; }
+            if (n == 0) { Fail(Loc.T("No logs found yet. Start the game once with the mod installed.", "还没有找到日志。请先安装模组并启动一次游戏。")); return; }
             File.WriteAllText(Path.Combine(tmp, "list.txt"), "Copied " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\r\n" + list);
             var desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             var zip = Path.Combine(desk, "PacificTogether-logs-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".zip");
             ZipFile.CreateFromDirectory(tmp, zip, CompressionLevel.Optimal, false);
-            Log(string.Format("{0} files saved to {1} ({2:N1} MB)", n, zip, new FileInfo(zip).Length / 1048576.0));
+            Log(string.Format(Loc.T("{0} files saved to {1} ({2:N1} MB)", "{0} 个文件已保存到 {1}（{2:N1} MB）"), n, zip, new FileInfo(zip).Length / 1048576.0));
             Process.Start("explorer.exe", "/select,\"" + zip + "\"");
         }
-        catch (Exception ex) { Fail("Could not copy logs: " + ex.Message); }
+        catch (Exception ex) { Fail(Loc.T("Could not copy logs: ", "无法复制日志：") + ex.Message); }
         finally { try { Directory.Delete(tmp, true); } catch { } }
     }
 
@@ -564,38 +1007,47 @@ class App : Form
     [STAThread]
     static void Main(string[] a)
     {
-        string shot = null; int tab = 0; float scale = 1f; bool doCollect = false;
+        string shot = null, lang = null; int tab = 0; float scale = 1f; bool doCollect = false;
         for (int i = 0; i < a.Length; i++)
         {
             if (a[i] == "--shot" && i + 1 < a.Length) shot = a[++i];
             else if (a[i] == "--tab" && i + 1 < a.Length) tab = int.Parse(a[++i]);
             else if (a[i] == "--collect") doCollect = true;
             else if (a[i] == "--scale" && i + 1 < a.Length) scale = float.Parse(a[++i], System.Globalization.CultureInfo.InvariantCulture);
+            else if (a[i] == "--lang" && i + 1 < a.Length) lang = a[++i];
         }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) UI.Px = g.DpiX / 96f * scale;
         UI.Pt = scale;
-        var f = new App(tab);
-        if (doCollect) f.Shown += delegate { f.collect.PerformClick(); f.Close(); };  // test hook
-        if (shot != null)
+        if (lang != null) App.ForceLanguage(lang);
+        while (true)
         {
-            f.Shown += delegate
+            var f = new App(tab);
+            string shotPath = shot;
+            if (doCollect) f.Shown += delegate { f.collect.PerformClick(); f.Close(); };  // test hook
+            if (shotPath != null)
             {
-                var t = new System.Windows.Forms.Timer { Interval = 600 };
-                t.Tick += delegate
+                f.Shown += delegate
                 {
-                    t.Stop();
-                    using (var bmp = new Bitmap(f.Width, f.Height))
+                    var t = new System.Windows.Forms.Timer { Interval = 600 };
+                    t.Tick += delegate
                     {
-                        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(f.Left, f.Top, 0, 0, f.Size);
-                        bmp.Save(shot, System.Drawing.Imaging.ImageFormat.Png);
-                    }
-                    f.Close();
+                        t.Stop();
+                        using (var bmp = new Bitmap(f.Width, f.Height))
+                        {
+                            using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(f.Left, f.Top, 0, 0, f.Size);
+                            bmp.Save(shotPath, System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                        f.Close();
+                    };
+                    t.Start();
                 };
-                t.Start();
-            };
+            }
+            Application.Run(f);
+            if (!f.Restart) break;
+            tab = f.RestartTab;
+            shot = null; doCollect = false;
         }
-        Application.Run(f);
     }
 }

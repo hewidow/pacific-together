@@ -65,7 +65,9 @@ if ($installed -ne (Get-Content (Join-Path $PSScriptRoot "game\$stamp")) -or $mi
     # one backup per install of a new build, before the modded game ever runs
     $saved = Join-Path $env:LOCALAPPDATA "PenDriverPro\Saved"
     if (Test-Path $saved) {
-        $backup = Join-Path ([Environment]::GetFolderPath("MyDocuments")) ("PacificDrive-saves-backup-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".zip")
+        $backupDir = Join-Path $PSScriptRoot "backup"
+        New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+        $backup = Join-Path $backupDir ("PacificDrive-saves-backup-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".zip")
         Compress-Archive -Path $saved -DestinationPath $backup
         Write-Host "Saves backed up to $backup"
     }

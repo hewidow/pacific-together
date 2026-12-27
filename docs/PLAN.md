@@ -142,7 +142,7 @@ The rows below define scope; the delivery summary follows them.
 | Q4 | One human playtest of a full run before each minor release (the owner and a friend) | P0 |
 | Q5 | Preview zip with launcher/installer and pinned UE4SS; uninstall removes the entire UE4SS folder | P0 |
 | Q6 | The mod logs to its own file; a "copy logs" step for bug reports | P0 |
-| Q7 | The mod is inert unless a session is active (single-player stays vanilla with the mod installed) | P0 |
+| Q7 | The mod is inert unless a session is active (single-player stays vanilla with the mod installed); exception: the rescue menu (default F9, configurable in the launcher) and its local tools open without a session (2026-12-27) | P0 |
 | Q8 | Nexus Mods release | P2 |
 | Q9 | Game crash upload (Sentry, CrashReportClient) off while the mod is installed; the mod writes its own crash log (D16) | P0 |
 
