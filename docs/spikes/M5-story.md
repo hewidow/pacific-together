@@ -37,6 +37,9 @@ Results (`local/test-results/`): `20261021-140644-story-storysync` 24/24; mutati
   NOT tested (no cutscene reachable in the fixtures).
 - Story props: host replicates `BP_Resource_Narrative_Q01_RadioBitsGrabbable` (SetReplicates, always relevant), guest drops its own copies.
   NOT tested.
+  Follow-up 2026-12-28: the owner reported that the host picking up the Broadcast Transmitter (the Q01 radio-bits pickup)
+  still leaves a copy the guest can grab ([NOTES](../../NOTES.md), "Broadcast Transmitter (Q01 radio bits)"). The guest ->
+  host grab relay in `guestact.lua` has no host -> guest pickup counterpart.
 
 ## Gaps
 

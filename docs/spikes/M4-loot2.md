@@ -58,3 +58,7 @@ Lane itemsx, 2026-10-21. Code: `ids.lua` (per-item state), `loot.lua` (kinds B, 
 - Gas pump handle and lockbox world items: not done.
 - Parts whose item has state other than durability/fuel/battery (tint, evolution) copy the archetype only.
 - A wreck part that the guest copy fails to spawn is skipped (logged `PT|loot could not make`).
+
+Follow-up 2026-12-28: owner asked for pickups that do not sync like the Broadcast Transmitter; gas pump handle and
+lockbox world items stay listed here for a re-check against the current W/P `T`/`D` sync (TASKS "Other pickups that do
+not sync", [NOTES](../../NOTES.md) "other world pickups not synced").

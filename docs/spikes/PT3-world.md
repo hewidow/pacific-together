@@ -26,8 +26,11 @@ Lane pt3-world, branch worktree-agent-a28acfaa7505fc85b. Scenarios: `worlddoors`
   `OnLockOpened_Event_0` (the door's handler of its lock opening): g.vis.unlock -> host `ForceUnlockDoor` (only if still locked).
   g.vis.door (E on a door) now also applies to map-placed doors (name = actor name); the host skips the Transient duplicates.
 - visual.lua: `BP_Spawn_Anchor_` added to ALLOW (copies mirrored, removed when the host's is taken: dispose).
-- loot.lua: kind R lines carry "br" for a broken generator; the host sends `S|id|br` when `Broken` flips; the guest applies the game's
-  own broken look (Broken, glass mesh, light 0, highlight off). Mutation noplasma.
+- loot.lua: kind R lines carry "br" for a broken generator; the side whose copy flips (the host's harvest event, or a guest's
+  copy -> `S|id|br` on `g.loot.b`, accepted by the host only within 3000 uu) sends `S`; the other side applies the game's own
+  broken look (Broken, glass mesh, light 0, highlight off). A copy that rolled broken at spawn records `e.br` when it is
+  registered, so it is not reported and the host's whole copy stays whole. Mutation noplasma. Guest -> host added 2026-12-28
+  for a Spark Tower plasma generator report.
 
 ## Guesses and open questions at the time
 - #5 not reproduced: in the open the host's transmuter reaches the guest. Guess: in a small building the guest's own spawn pass rolled an

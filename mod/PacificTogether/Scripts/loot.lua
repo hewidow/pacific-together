@@ -184,8 +184,9 @@ local function partState(a, layout)
     return string.format("%.1f,%.1f,%s,%s;%s", r.Pitch, r.Roll, ids.spec(a.ItemInstance), alive(a.RequestedMesh) and ids.path2(a.RequestedMesh) or "-", partContents(a,layout))
 end
 
--- a plasma generator the host broke (harvested): the game sets Broken, swaps the glass mesh, kills the light and the highlight. The
--- guest's copy stayed whole (first Steam play #7b). Only broken -> whole is not undone.
+-- a plasma generator one side broke (harvested): the game sets Broken, swaps the glass mesh, kills the light and the highlight.
+-- The other copy gets the same look (first Steam play #7b, host -> guest; 2026-12-27, guest -> host). Only broken -> whole is
+-- not undone.
 local function brokenOf(a)
     local ok, v = pcall(function() return a.Broken end)
     return ok and v == true
@@ -235,7 +236,10 @@ local function applyState(e, s)
         return
     end
     if e.kind == "R" then
-        if s == "br" and entityAlive(e) then applyBroken(e.actor) end
+        if s == "br" then
+            e.br = true
+            if entityAlive(e) then applyBroken(e.actor) end
+        end
         return
     end
     if e.kind == "P" then
@@ -697,6 +701,7 @@ local function onAdd(id, what, x, y, z, yaw, state)
     end
     if not a then log("PT|loot could not make %s %s", id, what); return end
     e = register(id, kind, a)
+    if kind == "R" then e.br = brokenOf(a) end -- only the later flip is reported; a copy that rolled broken at spawn is not the host's
     if kind == "W" then
         if not NOITEMSTATE and alive(a.Instance) and validItemSpec(state, what) then ids.setProps(a.Instance, state) end
         freezeItem(a)
@@ -928,11 +933,13 @@ local function scanChanges()
         local e = ents[id]
         if e then
         if e.kind == "R" then
-            -- a resource breaks under a player's tool: near ones every tick (the near list every 2 s), the rest round robin
-            if spots and listening then e.near = entityAlive(e) and inReach(e.actor, spots) end
+            -- a resource breaks under a player's tool: near ones every tick (the near list every 2 s), the rest round robin.
+            -- Both sides watch it: the host breaks its copy, the guest reports its copy's break so the host applies the same
+            -- look (the generator stays an actor when broken: the guest's T "gone" never fires for it).
+            if spots then e.near = entityAlive(e) and inReach(e.actor, spots) end
             local due = e.near or (farR > 0 and now - (e.at or 0) > 10)
             if due and not e.near then farR = farR - 1; e.at = now end
-            if due and listening and entityAlive(e) then
+            if due and entityAlive(e) then
                 local b = brokenOf(e.actor)
                 if b ~= (e.br or false) then e.br = b; say("S|" .. id .. "|" .. (b and "br" or "-")) end
             end
@@ -1063,6 +1070,12 @@ local function handle(l, guest, pc)
         -- echo would put the item back here and our newer state would never be sent: host kept it too (playpath p2, dupe)
         local e0 = ents[id]
         if guest and (e0.kind == 'L' or e0.kind == 'I') and f[3] == e0.last and os.getenv("PT_MUTATE") ~= "echoapply" then return end
+        -- a guest's broken resource: the host applies the same look, but only a nearby guest may ask for it
+        if not guest and e0.kind == "R" then
+            if f[3] ~= "br" then return end
+            local pawn = pc and pc.Pawn
+            if not (alive(pawn) and inReach(e0.actor, { pawn:K2_GetActorLocation() })) then return end
+        end
         log("PT|loot got S %s (%s)", id, f[3]:sub(1, 80))
         local before = ents[id].n
         if guest then ents[id].rx = f[3] end

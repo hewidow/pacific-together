@@ -3,7 +3,10 @@
 --   guest_anchor_gone_when_host_takes   the host removes it (picks it up): the guest's copy goes
 --   guest_generator_present        a plasma generator (whole) the host has exists on the guest, whole
 --   guest_generator_broken_follows_host  the host's game breaks it (the harvest event): the guest's generator is broken within 10 s
--- Run: tools/run-test.ps1 -Scenario worldzone -Fixture zone -Headless [-Root .. -Port ..]   Mutation novisual: anchors not mirrored; noloot: see loot.lua
+--   host_generator_broken_follows_guest  the guest's game breaks its generator copy (the harvest event): the host's copy gets the
+--                                  same broken look (2026-12-27 report: guest broke a Spark Tower generator, host's stayed whole)
+-- Run: tools/run-test.ps1 -Scenario worldzone -Fixture zone -Headless [-Root .. -Port ..]   Mutation novisual: anchors not mirrored;
+-- noloot: see loot.lua; noplasma: neither side applies the broken look
 return function(T)
     local L = require("scenarios.sessionlib")(T)
     local slow = (T.MUTATE == "novisual") and 0.15 or 1
@@ -39,7 +42,7 @@ return function(T)
         local steps = {}
         local function add(s) steps[#steps + 1] = s end
         local function toGuest(k, v) PTNative_MsgToGuest(L.remotePCs()[1]:GetAddress(), k, v or "") end
-        local anchor, gen
+        local anchor, gen, gen2
         for _, s in ipairs(T.loadFixture("zone")) do add(s) end
         add({ check = "host_listen_zone", timeout = 60, cond = function() return T.netMode() == "listen" and T.listening() end })
         add({ check = "host_guest_in_zone", timeout = 240, cond = function() return L.guestChar() ~= nil end })
@@ -68,12 +71,38 @@ return function(T)
         add({ check = "guest_generator_broken_follows_host", timeout = to(30), cond = function() poll(); return got["t.genbroken"] ~= nil end })
         add({ run = function() anchor:K2_DestroyActor(); toGuest("t.taken", "1") end })
         add({ check = "guest_anchor_gone_when_host_takes", timeout = to(60), cond = function() poll(); return got["t.anchorgone"] ~= nil end })
+        -- the other way: the guest breaks a generator, the host's copy gets the broken look
+        local spawned2 = 0
+        local function spawn2()
+            local p = T.myPawn():K2_GetActorLocation()
+            if gen2 and alive(gen2) then gen2:K2_DestroyActor() end
+            for _ = 1, 8 do -- want a whole one; the guest's copy may roll broken at spawn and then asks for another
+                gen2 = spawn(GEN, { X = p.X - 400 - spawned2 * 250, Y = p.Y + 1000, Z = p.Z + 20 })
+                if gen2.Broken ~= true then break end
+                gen2:K2_DestroyActor()
+            end
+            spawned2 = spawned2 + 1
+            local g = gen2:K2_GetActorLocation()
+            T.log("PT|info host spawned generator %d for the guest to break: broken=%s", spawned2, tostring(gen2.Broken))
+            toGuest("t.spawned2", string.format("%.1f,%.1f,%.1f", g.X, g.Y, g.Z))
+        end
+        add({ run = function() spawn2() end })
+        add({ check = "guest_generator2_whole", timeout = to(240), cond = function()
+            poll()
+            if got["t.gen2ok"] then return true end
+            if got["t.gen2bad"] then got["t.gen2bad"] = nil; spawn2() end
+            return false
+        end })
+        add({ check = "host_generator_broken_follows_guest", timeout = to(60), cond = function()
+            poll()
+            return gen2 ~= nil and gen2.Broken == true
+        end })
         add({ wait = 2 })
         return steps
     end
 
     -- guest
-    local ap, gp
+    local ap, gp, gp2, g2
     local function sawBy(key, sec, test)
         local t0
         return function()
@@ -108,6 +137,27 @@ return function(T)
             poll()
             if not got["t.taken"] then return false end
             if not near("BP_Spawn_Anchor_Stable_S_C", ap, 60) then PTNative_MsgToHost(T.localPC():GetAddress(), "t.anchorgone", "1"); return true end
+        end },
+        { check = "guest_generator2_whole", timeout = to(240), cond = function()
+            poll()
+            if got["t.spawned2"] then gp2 = pt(got["t.spawned2"]); got["t.spawned2"] = nil; g2 = nil end
+            if g2 or not gp2 then return g2 ~= nil end
+            local o = near("BP_Spawn_Resource_Plasma_PlasmaGenerator_C", gp2, 150)
+            if o and o.Broken ~= true then
+                g2 = o
+                PTNative_MsgToHost(T.localPC():GetAddress(), "t.gen2ok", "1")
+                return true
+            elseif o then
+                T.log("PT|info guest generator copy rolled broken at spawn")
+                PTNative_MsgToHost(T.localPC():GetAddress(), "t.gen2bad", "1")
+                gp2 = nil
+            end
+        end },
+        { run = function()
+            -- the game's own path on this side: the harvest event of our copy
+            g2["BndEvt__BP_ItemHarvestableComponent_K2Node_ComponentBoundEvent_0_OnHarvested__DelegateSignature"](g2, {}, 0, 0, false, nil)
+            T.log("PT|info guest broke the generator: broken=%s", tostring(g2.Broken))
+            PTNative_MsgToHost(T.localPC():GetAddress(), "t.gen2broken", "1")
         end },
         { wait = 3 },
     }

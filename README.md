@@ -21,7 +21,7 @@ Olympic Exclusion Zone.
 > **Early access.** The mod is fully playable, but it is still being polished - expect the odd glitch, and see
 > [Known issues](#known-issues). If something breaks mid-run, press **F9** for the rescue menu (the launcher's **Hotkeys** tab changes this and the other mod keys).
 
-Version **0.9.7.1** uses protocol **10**; both players need the same 0.9.7.1 download.
+Version **0.9.7.2** uses protocol **10**; both players need the same 0.9.7.2 download.
 
 ## Features
 

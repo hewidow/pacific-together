@@ -36,3 +36,18 @@ Owner report: driving the host car through small trees or flying rocks breaks th
 - Reruns: foliage 20/20 (`20261112-174544-breakables-foliage`), session 40/40 (`20261112-174924-breakables-session`), visual -Fixture zone
   27/29 (`20261112-180134-breakables-visual`): guest_door_follows_host also failed in 20261108 runs before this lane; the other
   failure is "RegisterHook BP_Panel_Base:AttemptShut is not loaded" (car.lua, not touched here).
+
+## Follow-up 2026-12-28
+
+- Owner report: guest F-kicked a chain-link fence; the host still saw the fence standing. This lane only syncs host-initiated
+  breaks to the guest (`g.foliage.crash` / `PostBreakLogic`); guest -> host breaks are not sent. Root class and fix are open;
+  see NOTES.md "2026-12-28: guest F-kick on a chain-link fence not reflected on the host".
+- Fix (2026-12-28, not yet run in a two-client test copy): the guest's own `PostBreakLogic` hook now sends a protected
+  `g.foliage.kick` intent (`kind|class|epoch|mesh|x|y|z`, class/position identity, 600 uu limit, mesh path check). The host
+  validates it, finds its own completed/host-side actor (by class, then by swappable mesh instance when needed) and runs
+  `SimpleBreak`/`ComplexBreak` there; the existing host -> guest broadcast then repairs the guest copy. Breaks applied from
+  host messages are suppressed on the guest (`foliage.suppress`), so they are not echoed back. `visual.lua`'s `br=1` mirror
+  uses the same suppression. Mutation `noguestbreak` disables the guest request. The new `guestbreak` scenario and the
+  `run-test.ps1`/`run-suite.ps1` registrations are in the working tree; headless execution was not run here (no
+  `C:\PacificTogetherTest` copy). Root class seen in the pak: `BP_Destruct_ChainFence_Large_01_C` derives from
+  `BP_Crash_Complex_Base_C`.

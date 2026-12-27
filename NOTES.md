@@ -1880,3 +1880,102 @@ guest healed from the minimum to 2-5 % inside the arrival grace counted as dead.
   duplicate F8/F8 showed `重复按键`; `NotAKey` showed `未知按键`. At test time F9 and F12 were already occupied globally on
   this PC (F9 likely KOOK again), so the default F9 row reports conflict there. Not run: rendered screenshot of the new
   status column (capture was blocked by the user's foreground game/old launcher window), full launcher-package test.
+
+## 2026-12-28: guest F-kick on a chain-link fence not reflected on the host
+
+- Owner report (2026-12-28 01:03): guest kicked (F) a chain-link fence; on the host the fence was still standing.
+- Observed live, no logs or actor names captured yet. Related code: `foliage.lua` / [breakables.md](docs/spikes/breakables.md)
+  currently sync host-initiated breaks to the guest (`PostBreakLogic` hook, `g.foliage.crash`); `anomhit.lua` covers guest
+  kicks only for hazards with `ObjectKicked` (`BP_Hazard_*`); `visual.lua` mirrors `BP_Destruct_*` breaks from the host only.
+  There is no guest -> host break message today.
+- Next checks: capture the fence's runtime class and path on both sides (likely a `BP_Crash_Complex_Base` fence); confirm the
+  guest's break runs locally (`ComplexBreak` or `ObjectKicked`) while the host actor is unchanged; then add a guest -> host
+  break request with class/position/identity validation, let the host run the break so the existing host -> guest sync covers
+  the guest copy, and stop leaving guest-only local breaks that diverge.
+- Unknowns: exact fence class, whether the F kick goes through `PlayerKick` / `ObjectKicked` or another path, and whether the
+  guest's fence disappeared only on the guest or was also still standing to the guest.
+
+### Fix attempt (2026-12-28 01:35, not yet run in a test copy)
+
+- `net.lua`: `g.foliage.kick` added to the protected intent kinds. `foliage.lua`: the guest's `PostBreakLogic` hook now calls
+  `guestKick(a)` (sends kind/class/epoch/mesh/position over `net.toHost`, with `PT_MUTATE=noguestbreak` off-switch and a
+  per-epoch dedupe); the host handles `g.foliage.kick` with epoch/class/mesh/position validation, a 600 uu guest-range check
+  and a `FindAllOf`/`listCrash`/swappable-instance lookup, then breaks its own actor so the existing host -> guest
+  `g.foliage.crash` broadcast repairs the guest copy. Guest-side applies of host breaks are wrapped in `foliage.suppress` so
+  they are not echoed; `visual.lua`'s `br=1` mirror uses the same wrapper. New scenario
+  `test/PacificTogetherTest/Scripts/scenarios/guestbreak.lua` plus `run-test.ps1`/`run-suite.ps1` registrations cover the
+  host-checks path, and `noguestbreak` is the expected-failure mutation (`PT|foliage kick ...` log lines).
+- Fence class from the pak: `BP_Destruct_ChainFence_Large_01_C` -> `BP_Crash_Complex_Base_C` (kind C). `FindAllOf` iterates
+  `TSuperStructRange`, so querying the base class also lists `BP_Destruct_*` subclasses.
+- Checks that ran: Lua 5.3 parse of the 3 changed scripts and the new scenario (luaparse); PowerShell 5.1 parser on
+  `run-test.ps1` / `run-suite.ps1` (0 errors); `git diff --check` clean. Not run: the headless `guestbreak` scenario, both
+  client processes, and any rendered F-kick. No `C:\PacificTogetherTest` copy on this PC.
+
+## 2026-12-28: Spark Tower plasma generator: guest break not shown on the host
+
+- Owner report (2026-12-28 01:45): the guest hammered the plasma generator at the base of a Spark Tower ("等离子晶体"); the
+  host's copy stayed whole. The object is `BP_Spawn_Resource_Plasma_PlasmaGenerator_C`, loot kind R; breaking it runs the
+  game's harvest event (`Broken=true`, glass mesh swap, light 0, highlight off) and leaves the actor alive, so the guest's
+  `scanGuest` `T|id` (destroyed R) never fired for it.
+- Diagnosis: `loot.lua` already synced the broken look host -> guest (`S|id|br`, `applyState` -> `applyBroken`, mutation
+  `noplasma`), but `scanChanges` watched R `Broken` only while `listening` (the host). The guest's local break was never
+  reported.
+- Fix: guest `scanChanges` also watches R entities (near spots every tick, the rest round robin) and reports a flip with
+  `S|id|br` over `g.loot.b`; the host accepts a guest's R `br` only when the guest pawn is within `inReach` (3000 uu) of the
+  actor, applies `applyBroken` and echoes the state (existing S path). `onAdd` records `e.br = brokenOf(a)` once the copy
+  exists, so a copy that rolled broken at spawn is not reported; `applyState` sets `e.br` on `br` to stop echo loops. The
+  host's `applyBroken` does not run the harvest event, so drops are not duplicated; the guest's own harvest drops still sync
+  through the existing drop path. `noplasma` disables the broken look on both sides.
+- Test: `test/PacificTogetherTest/Scripts/scenarios/worldzone.lua` also spawns a whole generator for the guest to break
+  (host respawns if the guest copy rolled broken at spawn, `t.gen2bad`), calls the guest copy's harvest delegate and checks
+  `host_generator_broken_follows_guest` on the host; `noplasma` is expected to fail that check. Scenario header updated.
+- Checks that ran: luaparse 5.3 parsed `loot.lua` and `worldzone.lua`. Not run: the headless `worldzone` scenario, both
+  clients, and the live Spark Tower break; no `C:\PacificTogetherTest` copy on this PC.
+
+## 2026-12-28: Broadcast Transmitter (Q01 radio bits): host pickup leaves a guest copy to grab
+
+- Owner report (2026-12-28 01:58): the host picked up the Broadcast Transmitter ("广播发射器"); the guest could still
+  pick up one as well, so both sides ended with one. The item is the Q01 narrative radio pickup: item
+  `IA_Narrative_Q01_RadioBits` ("Broadcast Transmitter", zh `广播发射器`; description "Harvested from an old radio
+  station, this Broadcast Transmitter has been tuned specifically to work within the Zone."), world class
+  `BP_Resource_Narrative_Q01_RadioBitsGrabbable_C`
+  (`/Game/Gameplay/Inventory/Items/Narrative/RadioStation/BP_Resource_Narrative_Q01_RadioBitsGrabbable.BP_Resource_Narrative_Q01_RadioBitsGrabbable_C`).
+- Existing sync: `story.lua:187-200` replicates the host's radio-bits actor (`SetReplicates(true)`, `bAlwaysRelevant`); the
+  guest keeps its same-named level-placed copy via the host's `keep` list (`world.lua:54-58`, `:114-115`, `:380-392`,
+  `:407-412`) so the host's actor channel binds to it. Story-pickup grabbing is guest -> host only: `guestact.lua:356-376`
+  hooks `ShortGrabComplete` / `Long Grab Complete`, sends `g.act.grab` with the actor name, and the host only runs
+  `ShortGrabComplete` on its own named copy. There is no host-pick -> guest path.
+- Likely mechanism (not yet checked in game): after the host grabs and destroys its copy, the guest's copy is still
+  grabbable; the guest's local `ShortGrabComplete` sets `SuccessfullyGrabbed` and grants the item to the guest before the
+  relayed `g.act.grab` finds no host pickup (`PT|act grab: no pickup`). The host's `SuccessfullyGrabbed`/mesh change does
+  not stop the guest's copy (PT1-portal only noted the host's mesh is destroyed locally).
+- Next: capture `PT|act grab ... grabbed=` / `PT|act grab: no pickup` lines and both inventories after the host takes the
+  transmitter first, and after the guest takes it first; then decide the host -> guest pickup sync (broadcast the
+  host's grab/destroy, or block the guest's local `ShortGrabComplete` and make the host the only picker). No code change
+  yet; related tests: `portals` covers a missing guest copy, not this order.
+
+## 2026-12-28: other world pickups not synced (survey after the Broadcast Transmitter report)
+
+- Owner asked (2026-12-28 02:04) for other pickups like the Broadcast Transmitter that do not sync, recorded as a TODO
+  first (no code change). Checked the mod's pickup paths, the pak class names and the existing spike gaps.
+- Grab clusters (`BP_Spawn_Resource_Grab_Multi_*`: Macrophage/Salamander nest eggs, coal, grav, biolum): the host's spawn
+  pass makes them and visual.lua mirrors them to the guest as visual copies only; harvests are not mirrored, each side can
+  take a cluster once (visual.lua:172-175, NOTES 2026-11-08 "Salamander nest"). TODO: sync the remaining count, the way
+  loot kind R syncs a broken plasma generator.
+- Collectible pickups (`BP_Spawn_Resource_Grab_AudioLog`, in `Inventory/Items/Narrative/Collectible`): no mod script
+  mentions the class or the collectible tokens (grep), the guest runs no spawn pass and the class is not in visual.lua's
+  ALLOW, so the guest likely has no host audio logs/text notes; the collectible system is unsynced
+  (M5-progression.md:70). TODO: verify in game whether a guest sees/picks them and whether a guest pick reaches the host.
+- Gas pump nozzle (`BP_WorldItem_Resource_GasPumpHandle`): `tethered()` (`loot.lua:20-22`) excludes it from every W scan
+  (`:436`, `:719`, `:784`) because each game keeps its own nozzle; taking it is not sent. Still listed as not done in
+  M4-loot.md:57 and M4-loot2.md:58. TODO: check what a guest/host pickup does to the other side's nozzle.
+- Old gaps to re-check on current code (not confirmed broken today): lockbox world items and abandoned-car parts
+  (M4-loot.md:57, M4-loot2.md:58). World items (`BP_WorldItem_C`) and wreck parts (kind P) now have T (guest took) and D
+  (host removed) sync in loot.lua:731-748, :1159-1165. No in-game check.
+- Story pickups: the scanned pak names have only one world grab actor, `BP_Resource_Narrative_Q01_RadioBitsGrabbable_C`;
+  its missing host -> guest pickup is the Broadcast Transmitter record above. Other narrative items (`IA_Narrative_*`) are
+  inventory archetypes / quest grants, not world grab actors.
+- Anchors (`BP_Spawn_Anchor_Base_01`) are handled both ways (visual.lua:649-702; host -> guest `g.vis.anchortaken`, guest ->
+  host `g.vis.anchor`); the TASKS row only waits for a hand run. Other nearby non-pickup gaps: the Zone's fuel barrels are
+  missing on the guest and Ida's trailer stock is per-side (visual.lua:167-170).
+- Next: pick the candidates above one at a time, reproduce with two clients, then add a scenario and mutation.

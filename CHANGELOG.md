@@ -3,6 +3,23 @@
 What changed in Pacific Together, in plain words. Newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Builds before 1.0 are previews for the developers and friends.
 
+## [Unreleased]
+
+## [0.9.7.2] - 2026-12-28 (preview, not yet hand-tested)
+
+Network protocol **10** (same as 0.9.7): everyone needs the same 0.9.7.2 download (the mod version must match too).
+
+### Fixed
+
+- **Guest breaks reach the host:** when a guest breaks a fence, barricade or other mirrored destructible, the guest now
+  sends a validated break request to the host. The host breaks its own copy, and the usual host -> guest sync keeps both
+  sides matched; a guest-only local break no longer diverges. (Needs a live two-client check.)
+- **Guest plasma generator breaks reach the host:** breaking a plasma generator (for example at the base of a Spark
+  Tower) on the guest only changed the guest's copy; the host's copy stayed whole. The guest now reports its copy's
+  `Broken` state to the host, which applies the same broken look to its own copy and echoes it to every guest. A copy
+  that already rolled broken at spawn is not reported, and the broken look is applied without the harvest event, so no
+  drops are duplicated. (Needs a live two-client check.)
+
 ## [0.9.7.1] - 2026-12-27 (preview, not yet hand-tested)
 
 Network protocol **10** (same as 0.9.7): everyone needs the same 0.9.7.1 download (the mod version must match too).

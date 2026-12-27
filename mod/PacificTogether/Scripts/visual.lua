@@ -13,6 +13,7 @@ local UEHelpers = require("UEHelpers")
 local common = require("common")
 local net = require("net")
 local safety = require("safety")
+local foliage = require("foliage")
 local log = common.log
 
 local M = { enabled = os.getenv("PT_MUTATE") ~= "novisual", mutate = os.getenv("PT_MUTATE") } -- the test mutation switches the module off
@@ -502,7 +503,9 @@ local function applyState(a, st)
     if st:find("br=1", 1, true) then
         pcall(function() -- crates and fences are "complex", cones and signs "simple" destructibles; both take the break impulse
             local z = vec(0, 0, 0)
-            if not a.IsBroken and not pcall(function() a:ComplexBreak(z, a.BaseMesh) end) then a:SimpleBreak(z) end
+            foliage.suppress(function()
+                if not a.IsBroken and not pcall(function() a:ComplexBreak(z, a.BaseMesh) end) then a:SimpleBreak(z) end
+            end)
         end)
     end
     local s, o = tonumber(st:match("st=(%d+)")), tonumber(st:match("ot=(%-?%d+)"))
