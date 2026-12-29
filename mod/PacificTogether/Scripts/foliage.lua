@@ -17,7 +17,8 @@ local function inWorld(a)
     return live(owner) and owner:GetFullName()==UEHelpers.GetWorld():GetFullName()
 end
 local function path(a) return a:GetFullName():match("^%S+ (.+)$") end
-local function close(p,q) return (p.X-q.X)^2+(p.Y-q.Y)^2+(p.Z-q.Z)^2<5^2 end
+local function close(p,q,r) r=r or 5; return (p.X-q.X)^2+(p.Y-q.Y)^2+(p.Z-q.Z)^2<r*r end
+local function dist2(p,q) return (p.X-q.X)^2+(p.Y-q.Y)^2+(p.Z-q.Z)^2 end
 local function source(a)
     local s=a.InstanceSwappableData
     if s.Initialized_13_A81C055B4B2DB6E0D27C5292D399C857 and live(s.StaticMesh_8_8CBDF16941839081660D19B1C70D18EF) then
@@ -115,33 +116,59 @@ net.on("g.foliage.kick",function(pc,data)
     local pawn=live(pc)and pc.Pawn
     if not live(pawn) then return end
     local g=pawn:K2_GetActorLocation()
-    if (g.X-x)^2+(g.Y-y)^2+(g.Z-z)^2>600^2 then
+    -- 1200 uu allows wide fences/barricades whose pivot is metres from the kicked end, guest movement lag, and car hits
+    if dist2(g,{X=x,Y=y,Z=z})>1200^2 then
         common.log('PT|foliage kick denied far guest %.0f %.0f %.0f',x,y,z);return
     end
-    local p={X=x,Y=y,Z=z};local tried={}
-    local function tryActor(a)
-        if not live(a) or tried[a:GetAddress()] then return false end
-        tried[a:GetAddress()]=true
-        if not inWorld(a) or not live(a.BaseMesh) or not live(a.BaseMesh.StaticMesh) then return false end
-        local k=kindOf(a)
-        if k~=kind or path(a.BaseMesh.StaticMesh)~=mesh then return false end
-        local s=source(a)
-        if not(close(s.p,p) or close(a:K2_GetActorLocation(),p)) then return false end
-        if not a.IsBroken then
-            if k=="S"then a:SimpleBreak({X=0,Y=0,Z=0})else a:ComplexBreak({X=0,Y=0,Z=0},a.BaseMesh)end
+    local p={X=x,Y=y,Z=z}
+    local function findBest(list,r)
+        local best,bestD,tried=nil,r*r,{}
+        for _,a in ipairs(list or {})do
+            if live(a) and not tried[a:GetAddress()] then
+                tried[a:GetAddress()]=true
+                if inWorld(a) and live(a.BaseMesh) and live(a.BaseMesh.StaticMesh) and kindOf(a)==kind and path(a.BaseMesh.StaticMesh)==mesh then
+                    local s=source(a)
+                    local d=math.min(dist2(s.p,p),dist2(a:K2_GetActorLocation(),p))
+                    if d<bestD then best,bestD=a,d end
+                end
+            end
         end
-        common.log('PT|foliage kick host broke %s %.1f %.1f %.1f',cls,s.p.X,s.p.Y,s.p.Z)
-        return true
+        return best
     end
-    for _,a in ipairs(FindAllOf(cls)or{})do if tryActor(a)then return end end
-    for _,a in ipairs(kind=="F"and FindAllOf("BP_Crash_Complex_Foliage_Base_C")or listCrash())do if tryActor(a)then return end end
+    local function breakActor(a)
+        if not a.IsBroken then
+            pcall(function()
+                if kind=="S"then a:SimpleBreak({X=0,Y=0,Z=0})else a:ComplexBreak({X=0,Y=0,Z=0},a.BaseMesh)end
+            end)
+        end
+        local s=source(a)
+        common.log('PT|foliage kick host broke %s %.1f %.1f %.1f',cls,s.p.X,s.p.Y,s.p.Z)
+    end
+    local hit=findBest(FindAllOf(cls),50) or findBest(kind=="F"and FindAllOf("BP_Crash_Complex_Foliage_Base_C")or listCrash(),50)
+    if hit then breakActor(hit);return end
     for _,c in ipairs(FindAllOf("InstancedStaticMeshComponent")or{})do
         if live(c) and live(c.StaticMesh) and inWorld(c) and path(c.StaticMesh)==mesh then
             for _,i in ipairs(c:GetInstancesOverlappingSphere(p,100,true))do
                 local idx=i:get();local xf={}
-                if c:GetInstanceTransform(idx,xf,true) and close(xf.Translation,p) then
-                    if swapInstance(c,idx,xf) then common.log('PT|foliage kick swapped instance %.1f %.1f %.1f',x,y,z);return end
-                    if c:RemoveInstance(idx) then common.log('PT|foliage kick removed instance %.1f %.1f %.1f',x,y,z);return end
+                if c:GetInstanceTransform(idx,xf,true) and close(xf.Translation,p,50) then
+                    if swapInstance(c,idx,xf) then
+                        common.log('PT|foliage kick swapped instance %.1f %.1f %.1f',x,y,z)
+                        -- ConvertInstanceToSwappable spawns an intact crash actor; break it once it exists so PostBreakLogic publishes
+                        common.defer(50,function()
+                            local a=findBest(FindAllOf(cls),50) or findBest(kind=="F"and FindAllOf("BP_Crash_Complex_Foliage_Base_C")or listCrash(),50)
+                            if a then breakActor(a) end
+                        end)
+                        return
+                    end
+                    if c:RemoveInstance(idx) then
+                        local row=string.format("%s|%s|%.1f|%.1f|%.1f",net.worldToken(),mesh,xf.Translation.X,xf.Translation.Y,xf.Translation.Z)
+                        if not records[row] then
+                            records[row]=true
+                            local crow=string.format("%s|%s|0|0|0",row,kind);crashRows[row]=crow
+                            for _,gpc in ipairs(net.guests())do if net.peerSupports(gpc,"foliage")then net.toGuest(gpc,"g.foliage.crash",crow)end end
+                        end
+                        common.log('PT|foliage kick removed instance %.1f %.1f %.1f',x,y,z);return
+                    end
                 end
             end
         end

@@ -169,10 +169,10 @@ local ALLOW = { "BP_Destruct_", "BP_Door_", "BP_Prop_", "BP_Poster_", "BP_Decal_
     -- shortcut: the Zone's fuel barrels (BP_Spawn_GasBarrel) are missing on the guest too; mirrored copies blocked the guest's way
     -- to a container in playpath (2026-11-01), so they wait for a proper fix
     "BP_ZoneTrader",
-    -- grab clusters the host's spawn pass makes (Salamander nest eggs, coal, grav, biolum): the guest runs no spawn pass and had no
-    -- eggs at the mid zone junction (friend session 2026-11-08). shortcut: harvests are not mirrored (each side can take a cluster
-    -- once, a copy starts full); send the cluster count if the double take matters
+    -- grab clusters the host's spawn pass makes (Salamander nest eggs, coal, grav, biolum): synced both ways via nl= / g.vis.cluster
     "BP_Spawn_Resource_Grab_Multi_",
+    -- collectible audio log boxes spawned by the host's spawn pass: mirrored and synced both ways via op= / g.vis.audiolog
+    "BP_Spawn_Resource_Grab_AudioLog",
     -- door keypads and hand-dryer locks (the red light by a locked door): without a copy the guest had nothing to press and its E on the
     -- locked door went to the host's door, which stayed locked (friend session 2026-11-01, "red doors do not open for the guest")
     "BP_ExternalDoorLock_" }
@@ -208,8 +208,16 @@ local function state(o)
     if ok and type(v) == "number" then t[#t + 1] = string.format("ot=%.0f", v) end
     ok, v = pcall(function() return o.IsBroken end)
     if ok and v then t[#t + 1] = "br=1" end
-    ok, v = pcall(function() return o.SuccessfullyGrabbed end) -- an ARC anchor structure someone pulled: the other side's copy goes
-    if ok and v == true then t[#t + 1] = "tk=1" end
+    local hasNl, nl = pcall(function() return o.NumLeftToGrab end) -- grab clusters (BP_Spawn_Resource_Grab_Multi_*): remaining items
+    if hasNl and type(nl) == "number" then t[#t + 1] = "nl=" .. math.floor(nl) end
+    local hasOp, op = pcall(function() return o.open end) -- collectible audio log box (BP_Spawn_Resource_Grab_AudioLog): opened state
+    if hasOp and type(op) == "boolean" then
+        local ok2, gr = pcall(function() return o.SuccessfullyGrabbed == true end)
+        if op or (ok2 and gr) then t[#t + 1] = "op=1" end
+    elseif not (hasNl and type(nl) == "number") then
+        ok, v = pcall(function() return o.SuccessfullyGrabbed end) -- an ARC anchor structure someone pulled: the other side's copy goes
+        if ok and v == true then t[#t + 1] = "tk=1" end
+    end
     return table.concat(t, ";")
 end
 local function smaLine(o, name)
@@ -491,9 +499,68 @@ local function applyMeshes(a, list)
     if set + #spare > 0 then log("PT|visual building %s meshes as the host's: %d set, %d hidden", a:GetFName():ToString(), set, #spare) end
 end
 
+local clusterLast, audioLogSent = {}, {}
+RegisterLoadMapPreHook(function() clusterLast, audioLogSent = {}, {} end)
+
+-- Grab clusters (BP_Spawn_Resource_Grab_Multi_*): reduce remaining items to `want` without granting a duplicate item.
+local function applyClusterCount(a, want)
+    if M.mutate == "noclustersync" or not live(a) then return false end
+    local ok, cur = pcall(function() return a.NumLeftToGrab end)
+    if not (ok and type(cur) == "number") then return false end
+    want = math.max(0, math.floor(want))
+    if want >= cur then return false end
+    clusterLast[a:GetAddress()] = want
+    while cur > want and cur > 0 do
+        cur = cur - 1
+        a.NumLeftToGrab = cur
+        pcall(function() a:HideNextClusterMesh({}) end)
+    end
+    if cur <= 0 then
+        SMC = SMC or StaticFindObject("/Script/Engine.StaticMeshComponent")
+        pcall(function()
+            local keepTag = FName("NeverHideMesh")
+            for _, w in ipairs(a:K2_GetComponentsByClass(SMC)) do
+                local c = w:get()
+                if live(c) and not c:ComponentHasTag(keepTag) then c:SetVisibility(false, false); c:SetCollisionEnabled(0) end
+            end
+        end)
+        pcall(function() a.Highlight:SetActive(false, false) end)
+        a.SuccessfullyGrabbed = true
+    end
+    return true
+end
+
+-- Collectible audio log boxes (BP_Spawn_Resource_Grab_AudioLog): mark opened/taken without granting a duplicate item;
+-- on the host, also record LogbookData into BP_ProgressionManager_C.LogBook so progression.lua mirrors the discovery.
+local function applyAudioLogTaken(a, unlockLogbook)
+    if M.mutate == "noaudiologsync" or not live(a) then return false end
+    local okG, grabbed = pcall(function() return a.SuccessfullyGrabbed == true end)
+    local okO, opened = pcall(function() return a.open == true end)
+    if (okG and grabbed) and (okO and opened) then return false end
+    audioLogSent[a:GetAddress()] = true
+    if unlockLogbook then
+        pcall(function()
+            local data = a.LogbookData
+            local pm = FindFirstOf("BP_ProgressionManager_C")
+            local lb = live(pm) and pm.LogBook
+            if live(data) and live(lb) then lb:AddEntry(data) end
+        end)
+    end
+    pcall(function() if live(a.GrabbableMesh) then a.GrabbableMesh:K2_DestroyComponent(a) end end)
+    pcall(function() if live(a.Highlight) then a.Highlight:SetActive(false, false) end end)
+    if not (okO and opened) then
+        pcall(function() a.open = true; a:DataBlock_OpenLoad() end)
+    end
+    a.SuccessfullyGrabbed = true
+    return true
+end
+
 local function applyState(a, st)
     local sm = st:match("sm=([^;]*)")
     if sm then pcall(applyMeshes, a, sm) end
+    local nl = tonumber(st:match("nl=(%d+)"))
+    if nl ~= nil then pcall(applyClusterCount, a, nl); return end
+    if st:find("op=1", 1, true) then pcall(applyAudioLogTaken, a, false); return end
     if st:find("tk=1", 1, true) then
         -- already taken here by the host's g.vis.anchortaken (its sound and fade still playing): left as the game leaves a pulled one
         local ok, taken = pcall(function() return a.SuccessfullyGrabbed == true end)
@@ -701,6 +768,143 @@ net.on("g.vis.anchor", function(_, name)
     log("PT|visual guest pulled anchor %s: not on the host", name)
 end)
 
+-- Grab clusters (BP_Spawn_Resource_Grab_Multi_Base): sync remaining count both ways immediately on hand pick or vacuum.
+local CLUSTER_BASE = "/Game/Gameplay/Resources/BP_Spawn_Resource_Grab_Multi_Base.BP_Spawn_Resource_Grab_Multi_Base_C"
+local clusterHooked = {}
+local function onClusterUse(self)
+    if not (M.enabled and safety.active()) or M.mutate == "noclustersync" then return end
+    local a = self:get()
+    if not live(a) then return end
+    local okB, before = pcall(function() return a.NumLeftToGrab end)
+    if not (okB and type(before) == "number") then return end
+    local addr, isGuest = a:GetAddress(), safety.guest()
+    local prev = clusterLast[addr] or before
+    common.defer(100, function()
+        if not (M.enabled and safety.active() and live(a)) then return end
+        local okA, after = pcall(function() return a.NumLeftToGrab end)
+        if not (okA and type(after) == "number") then return end
+        after = math.max(0, math.floor(after))
+        if after >= prev or (clusterLast[addr] ~= nil and after >= clusterLast[addr]) then return end
+        clusterLast[addr] = after
+        if not isGuest then
+            local name = a:GetFName():ToString()
+            net.toGuests("g.vis.cluster", name .. "|" .. tostring(after))
+            log("PT|visual host cluster %s left=%d", name, after)
+        else
+            local name = doorName(a)
+            if name then
+                net.toHost("g.vis.cluster", name .. "|" .. tostring(after))
+                log("PT|visual guest cluster %s left=%d", name, after)
+            end
+        end
+    end)
+end
+local function hookClusters()
+    if M.mutate == "noclustersync" then return end
+    for _, fn in ipairs({ "PickUpItem", "SpawnVacuumItem" }) do
+        if not clusterHooked[fn] then
+            clusterHooked[fn] = pcall(RegisterHook, CLUSTER_BASE .. ":" .. fn, onClusterUse)
+        end
+    end
+end
+local function guestInReach(pc, o, maxDist)
+    local pawn = live(pc) and pc.Pawn
+    if not (live(pawn) and live(o)) then return false end
+    local gp, op = pawn:K2_GetActorLocation(), o:K2_GetActorLocation()
+    return (gp.X - op.X) ^ 2 + (gp.Y - op.Y) ^ 2 + (gp.Z - op.Z) ^ 2 <= maxDist ^ 2
+end
+net.on("g.vis.cluster", function(pc, data)
+    if not M.enabled or M.mutate == "noclustersync" then return end
+    local name, raw = data:match("^([^|]+)|(%d+)$")
+    local want = tonumber(raw)
+    if not (name and want and want >= 0 and want <= 100) then return end
+    if safety.guest() then
+        local a = mine[name]
+        if applyClusterCount(a, want) then log("PT|visual guest cluster %s -> %d", name, want) end
+        return
+    end
+    for _, o in ipairs(FindAllOf("BP_Spawn_Resource_Grab_Multi_Base_C") or {}) do
+        if live(o) and (fpath(o) == name or o:GetFName():ToString() == name) and not fpath(o):find("/Engine/Transient", 1, true) then
+            if not guestInReach(pc, o, 3000) then
+                log("PT|visual guest cluster %s denied far guest", name)
+                return
+            end
+            if applyClusterCount(o, want) then
+                net.toGuests("g.vis.cluster", o:GetFName():ToString() .. "|" .. tostring(want))
+                log("PT|visual host cluster %s -> %d (from guest)", name, want)
+            end
+            return
+        end
+    end
+end)
+
+-- Collectible audio log boxes (BP_Spawn_Resource_Grab_AudioLog): sync opened/taken both ways and unlock LogBook on host.
+local AUDIOLOG_BASE = "/Game/Gameplay/Inventory/Items/Narrative/Collectible/BP_Spawn_Resource_Grab_AudioLog.BP_Spawn_Resource_Grab_AudioLog_C"
+local GRAB_BASE = "/Game/Gameplay/Resources/BP_Spawn_Resource_GrabBase.BP_Spawn_Resource_GrabBase_C"
+local audioLogHooked = {}
+local function isAudioLog(a)
+    if not live(a) then return false end
+    local ok, cn = pcall(function() return a:GetClass():GetFName():ToString() end)
+    return ok and cn:find("BP_Spawn_Resource_Grab_AudioLog", 1, true) ~= nil
+end
+local function onAudioLogUse(self)
+    if not (M.enabled and safety.active()) or M.mutate == "noaudiologsync" then return end
+    local a = self:get()
+    if not isAudioLog(a) then return end
+    local addr, isGuest = a:GetAddress(), safety.guest()
+    if audioLogSent[addr] then return end
+    common.defer(200, function()
+        if not (M.enabled and safety.active() and live(a)) or audioLogSent[addr] then return end
+        local okG, gr = pcall(function() return a.SuccessfullyGrabbed == true end)
+        local okO, op = pcall(function() return a.open == true end)
+        if not ((okG and gr) or (okO and op)) then return end
+        audioLogSent[addr] = true
+        if not isGuest then
+            local name = a:GetFName():ToString()
+            net.toGuests("g.vis.audiolog", name)
+            log("PT|visual host audiolog %s taken", name)
+        else
+            local name = doorName(a)
+            if name then
+                net.toHost("g.vis.audiolog", name)
+                log("PT|visual guest audiolog %s taken", name)
+            end
+        end
+    end)
+end
+local function hookAudioLogs()
+    if M.mutate == "noaudiologsync" then return end
+    local paths = {
+        AUDIOLOG_BASE .. ":BndEvt__Highlight_K2Node_ComponentBoundEvent_0_OnHighlightInteract__DelegateSignature",
+        GRAB_BASE .. ":ShortGrabComplete",
+        GRAB_BASE .. ":Long Grab Complete",
+    }
+    for _, p in ipairs(paths) do
+        if not audioLogHooked[p] then audioLogHooked[p] = pcall(RegisterHook, p, onAudioLogUse) end
+    end
+end
+net.on("g.vis.audiolog", function(pc, name)
+    if not M.enabled or M.mutate == "noaudiologsync" or type(name) ~= "string" or name == "" then return end
+    if safety.guest() then
+        local a = mine[name]
+        if applyAudioLogTaken(a, false) then log("PT|visual guest audiolog %s taken (from host)", name) end
+        return
+    end
+    for _, o in ipairs(FindAllOf("BP_Spawn_Resource_Grab_AudioLog_C") or {}) do
+        if live(o) and (fpath(o) == name or o:GetFName():ToString() == name) and not fpath(o):find("/Engine/Transient", 1, true) then
+            if not guestInReach(pc, o, 3000) then
+                log("PT|visual guest audiolog %s denied far guest", name)
+                return
+            end
+            if applyAudioLogTaken(o, true) then
+                net.toGuests("g.vis.audiolog", o:GetFName():ToString())
+                log("PT|visual host audiolog %s taken (from guest)", name)
+            end
+            return
+        end
+    end
+end)
+
 -- The host's map-placed doors (garage side rooms: chains broken with the impact hammer or a prybar, open or shut) go the other way
 -- too: the guest's copy stayed chained and shut (owner, 2026-10-24). The host lists "path=state" (g.vis.pd), the guest applies a
 -- door's state when the host's changes: a lock with the game's ForceUnlockDoor (chain break sound and particles), open or shut with
@@ -870,7 +1074,7 @@ local function hostTick()
     beat = beat + 1
     if not M.ready then return end
     hookPaint()
-    if beat % 40 == 5 then try("anchorhook", hookAnchors) end -- the host's own pulls go to the guest at once
+    if beat % 40 == 5 then try("anchorhook", hookAnchors); try("clusterhook", hookClusters); try("audiologhook", hookAudioLogs) end -- immediate pickup/pull notifications
     if beat % 8 == 1 then
         local s = table.concat(levelPackages(), "\n")
         if s ~= lastLv or beat % 40 == 1 then lastLv = s; net.toGuests("g.vis.lv", s) end
@@ -920,7 +1124,7 @@ local function guestTick()
     -- first, arrive in play. Upgrade: faster copy build or send if guests see props popping in.
     if (baselineReceived and #todo == 0) or os.clock() - mapSince > 30 then net.baselineComplete("visual") end
     if beat % 40 == 3 then try("doorhooks", hookPlacedDoors) end -- map-placed doors (garage)
-    if beat % 40 == 5 then try("anchorhook", hookAnchors) end -- ARC anchor structures (zones)
+    if beat % 40 == 5 then try("anchorhook", hookAnchors); try("clusterhook", hookClusters); try("audiologhook", hookAudioLogs) end -- ARC anchors, grab clusters, audio log boxes
     for name, a in pairs(mine) do if not live(a) then mine[name], specs[name] = nil, nil end end
     if beat % 20 == 0 then
         local n = 0

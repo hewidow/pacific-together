@@ -353,21 +353,85 @@ local function anchorHook(self, inst)
     net.toHost("g.act.anchor", path)
 end
 
--- story pickups (Q01 radio bits, scanned by grabbing): the guest's grab is an intent, the host's copy runs the game's own grab so its quest counts
+-- story pickups (Q01 radio bits / Broadcast Transmitter): synced both ways so only one copy exists in the party.
+-- When the guest grabs it, the host scans it for quest/logbook and marks its copy taken without granting a second item.
+-- When the host grabs it, the host broadcasts g.act.grabbed so every guest marks its copy taken (leaving the replicated actor bound).
 local BITS = "/Game/Gameplay/Inventory/Items/Narrative/RadioStation/BP_Resource_Narrative_Q01_RadioBitsGrabbable.BP_Resource_Narrative_Q01_RadioBitsGrabbable_C"
-local function grabHook(self)
-    if not guest() then return end
-    local name = self:get():GetFName():ToString()
-    log("PT|act grab intent %s", name)
-    net.toHost("g.act.grab", name)
+local grabbedBits, grabSent = {}, {}
+local bitsLastSync, bitsGuests = 0, 0
+RegisterLoadMapPreHook(function() grabbedBits, grabSent, bitsLastSync, bitsGuests = {}, {}, 0, 0 end)
+local function markBitsTaken(o, scan)
+    if not valid(o) or o.SuccessfullyGrabbed == true then return false end
+    if scan then
+        pcall(function()
+            local pm = FindFirstOf("BP_ProgressionManager_C")
+            if valid(pm) and valid(o.ItemToGrab) then pm:ScanObject(o.ItemToGrab) end
+        end)
+    end
+    pcall(function() if valid(o.GrabbableMesh) then o.GrabbableMesh:K2_DestroyComponent(o) end end)
+    pcall(function() if valid(o.Highlight) then o.Highlight:SetActive(false, false) end end)
+    pcall(function() if valid(o.BP_AkComponent_Ambient) then o.BP_AkComponent_Ambient:Stop() end end)
+    o.SuccessfullyGrabbed = true
+    return true
 end
+local function announceHostBits(name)
+    if os.getenv("PT_MUTATE") == "nograbsync" then return end
+    grabbedBits[name] = true
+    net.toGuests("g.act.grabbed", name)
+end
+local function grabHook(self)
+    local o = self:get()
+    if not valid(o) then return end
+    local name = o:GetFName():ToString()
+    if guest() then
+        common.defer(200, function()
+            if not (guest() and valid(o) and o.SuccessfullyGrabbed == true) or grabSent[name] then return end
+            grabSent[name] = true
+            log("PT|act grab intent %s", name)
+            net.toHost("g.act.grab", name)
+        end)
+    elseif hostCar() then
+        common.defer(200, function()
+            if not (hostCar() and valid(o) and o.SuccessfullyGrabbed == true) or grabbedBits[name] then return end
+            log("PT|act grab host took %s", name)
+            announceHostBits(name)
+        end)
+    end
+end
+local function hostBitsTick()
+    if os.getenv("PT_MUTATE") == "nograbsync" then return end
+    for _, o in ipairs(FindAllOf("BP_Resource_Narrative_Q01_RadioBitsGrabbable_C") or {}) do
+        if valid(o) and o.SuccessfullyGrabbed == true then
+            local name = o:GetFName():ToString()
+            if not grabbedBits[name] then
+                log("PT|act grab host took %s (poll)", name)
+                announceHostBits(name)
+            end
+        end
+    end
+    local ng = #net.guests()
+    if next(grabbedBits) and (ng ~= bitsGuests or now() - bitsLastSync > 5) then
+        bitsGuests, bitsLastSync = ng, now()
+        for name in pairs(grabbedBits) do net.toGuests("g.act.grabbed", name) end
+    end
+end
+net.on("g.act.grabbed", function(_, name)
+    if not guest() or os.getenv("PT_MUTATE") == "nograbsync" then return end
+    for _, o in ipairs(FindAllOf("BP_Resource_Narrative_Q01_RadioBitsGrabbable_C") or {}) do
+        if valid(o) and o:GetFName():ToString() == name then
+            grabSent[name] = true
+            if markBitsTaken(o, false) then log("PT|act grab host took %s: taken here", name) end
+            return
+        end
+    end
+end)
 net.on("g.act.grab", function(pc, data)
     if not hostCar() then return end
     for _, o in ipairs(FindAllOf("BP_Resource_Narrative_Q01_RadioBitsGrabbable_C") or {}) do
         if valid(o) and o:GetFName():ToString() == data then
-            local first = not o.SuccessfullyGrabbed -- both grab hooks may send: one toast
-            if first then pcall(o.ShortGrabComplete, o, {}) end
+            local first = markBitsTaken(o, true)
             log("PT|act grab %s grabbed=%s", data, tostring(o.SuccessfullyGrabbed))
+            announceHostBits(data)
             if first then ov.post(ov.nameOf(pc) .. " picked up a story item", "good") end
             return
         end
@@ -415,8 +479,24 @@ LoopInGameThreadWithDelay(200, function()
     try("heals", flushHeals)
 end)
 
+local hostBeat = 0
 LoopInGameThreadWithDelay(1000, function()
-    if hostCar() then try("arc", arcHost) end
+    if hostCar() then
+        hostBeat = hostBeat + 1
+        try("arc", arcHost)
+        try("bits", hostBitsTick)
+        if hostBeat % 2 == 0 then
+            for i = 1, 2 do
+                if not done[i] then
+                    local ok = pcall(RegisterHook, HOOKS[i][1], function(...)
+                        local ok2, err = pcall(HOOKS[i][2], ...)
+                        if not ok2 then log("PT|error guestact hook %d %s", i, tostring(err)) end
+                    end)
+                    if ok then done[i] = true; log("PT|guestact hooked %d", i) end
+                end
+            end
+        end
+    end
 end)
 
 M.slotOf = slotOf

@@ -62,3 +62,9 @@ Lane itemsx, 2026-10-21. Code: `ids.lua` (per-item state), `loot.lua` (kinds B, 
 Follow-up 2026-12-28: owner asked for pickups that do not sync like the Broadcast Transmitter; gas pump handle and
 lockbox world items stay listed here for a re-check against the current W/P `T`/`D` sync (TASKS "Other pickups that do
 not sync", [NOTES](../../NOTES.md) "other world pickups not synced").
+Follow-up 2026-12-30: bytecode inspection showed `BP_Spawn_Resource_ReactiveLockbox_Base` (kind R) attaches its
+`BP_WorldItem_ReactiveLockbox_Base_C` (`World Actor`), so `scanWorldItems` skipped it and taking it left the spawner
+alive on the other side. `loot.lua` now syncs reactive lockbox removal both ways (`S|id|lb`, mutation `nolockboxsync`).
+`BP_WorldItem_Resource_GasPumpHandle` is a cable-tethered station tool (`tethered()` stays excluded; car fueling already
+syncs via `guestact.lua`'s `g.act.fuel`), and abandoned-car parts (kind P) already sync both ways. Not yet run in a
+two-client test copy (`pickupsync` scenario added).

@@ -37,7 +37,7 @@ return function(T)
                 for _, v in ipairs(list or {}) do
                     local n = v:GetFullName()
                     if n:find("BP_Destruct_", 1, true) and T.inWorld(v) and not v.IsBroken and v.BaseMesh and v.BaseMesh:IsValid()
-                        and v.BaseMesh.StaticMesh:IsValid() then
+                        and v.BaseMesh.StaticMesh and v.BaseMesh.StaticMesh:IsValid() then
                         local mp = v.BaseMesh.StaticMesh:GetFullName():match("^%S+ (.+)$")
                         local q = v:K2_GetActorLocation()
                         local d = (q.X - me.X) ^ 2 + (q.Y - me.Y) ^ 2 + (q.Z - me.Z) ^ 2

@@ -40,6 +40,10 @@ Results (`local/test-results/`): `20261021-140644-story-storysync` 24/24; mutati
   Follow-up 2026-12-28: the owner reported that the host picking up the Broadcast Transmitter (the Q01 radio-bits pickup)
   still leaves a copy the guest can grab ([NOTES](../../NOTES.md), "Broadcast Transmitter (Q01 radio bits)"). The guest ->
   host grab relay in `guestact.lua` has no host -> guest pickup counterpart.
+  Fix 2026-12-30: `guestact.lua` now syncs `BP_Resource_Narrative_Q01_RadioBitsGrabbable_C` both ways (`g.act.grabbed`
+  host -> guests via hooks + 1 s poll; `g.act.grab` guest -> host verifies `SuccessfullyGrabbed`, scans `ItemToGrab` on
+  `BP_ProgressionManager_C` and hides/marks the host copy without granting a duplicate item; mutation `nograbsync`). Not
+  yet run in a two-client test copy (`pickupsync` scenario added).
 
 ## Gaps
 

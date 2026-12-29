@@ -1979,3 +1979,70 @@ guest healed from the minimum to 2-5 % inside the arrival grace counted as dead.
   host `g.vis.anchor`); the TASKS row only waits for a hand run. Other nearby non-pickup gaps: the Zone's fuel barrels are
   missing on the guest and Ida's trailer stock is per-side (visual.lua:167-170).
 - Next: pick the candidates above one at a time, reproduce with two clients, then add a scenario and mutation.
+
+## 2026-12-30: 0.9.7.2 audit (breakables, plasma generator) and pickup sync TODO fixes
+
+### Audit of 0.9.7.2 existing fixes
+
+- **`foliage.lua` (`g.foliage.kick`):**
+  - Found 4 issues in the initial 0.9.7.2 commit: (1) 600 uu guest-range cap was tight for wide chain-link fences/barricades,
+    lagged movement, and car hits; (2) 5 uu actor match tolerance could miss slightly nudged/settled props; (3) when
+    `swapInstance(c, idx, xf)` converted an unswapped instance on the host, it returned without breaking the newly spawned
+    crash actor; (4) `RemoveInstance` fallback did not record/broadcast the removal to other guests or late joiners.
+  - Fixed: raised range cap to 1200 uu, switched to nearest matching actor within 50 uu (`findBest`), deferred a 50 ms
+    break after `swapInstance`, and recorded/broadcast `RemoveInstance` removals to guests.
+  - `test/PacificTogetherTest/Scripts/scenarios/guestbreak.lua`: guarded `v.BaseMesh.StaticMesh` against `nil` before
+    calling `:IsValid()`.
+- **`loot.lua` (plasma generator kind R):**
+  - Found 4 issues in the initial 0.9.7.2 commit: (1) host `S` handler called `inReach(e0.actor, ...)` without checking
+    `entityAlive(e0)` first (unsafe if the host actor had just been destroyed); (2) host `scanHost` did not initialize
+    `e.br = brokenOf(a)` in `register()`, causing a redundant initial `S|id|br` for naturally broken generators; (3)
+    `applyBroken` logged success even when `pcall` failed, and `applyState` set `e.br = true` unconditionally; (4) guest
+    `scanChanges` could emit `S|id|-` if `b` ever read false.
+  - Fixed all four in `loot.lua` (`register`, `applyBroken`, `applyState`, `scanChanges`, host `S` handler); also bounded
+    `worldzone.lua`'s `gen2` retry X offset (`(spawned2 % 4) * 250`) so retries stay inside `REACH`.
+
+### Blueprint bytecode observations (`pakchunk0-WindowsNoEditor.pak` via `tools/pak/pak.py` + `tools/kdis/kdis.py`)
+
+- `BP_Spawn_Resource_GrabBase` + `BP_Resource_Narrative_Q01_RadioBitsGrabbable`: `ShortGrabComplete` / `Long Grab Complete`
+  grant `ItemInstance`, destroy `GrabbableMesh`, deactivate `Highlight`, set `SuccessfullyGrabbed = true`, call
+  `BP_ProgressionManager_C:ScanObject(self.ItemToGrab)`, and stop `BP_AkComponent_Ambient`. Calling `ShortGrabComplete`
+  on the host in `g.act.grab` therefore also gave the host a second Broadcast Transmitter when the guest grabbed it first.
+- `BP_Spawn_Resource_Grab_Multi_Base`: tracks remaining picks in `NumLeftToGrab` (int32) across both `PickUpItem` and
+  `SpawnVacuumItem`; each harvest calls `HideNextClusterMesh` and when `NumLeftToGrab <= 0` destroys non-`NeverHideMesh`
+  meshes, deactivates `Highlight`, and sets `SuccessfullyGrabbed = true`.
+- `BP_Spawn_Resource_Grab_AudioLog`: derives from `BP_Spawn_Resource_GrabBase`; interaction sets `open = true`, plays
+  `Timeline_0` / `DataBlock_OpenLoad` (door open, lights off, destroys `MapIcon`/`MapIconCenter`), and `GetLogData`
+  returns `self.LogbookData`.
+- `BP_Spawn_Resource_ReactiveLockbox_Base`: derives from `BP_Spawn_ResourceBase` (loot kind R); asynchronously loads
+  `LockboxType`, spawns `BP_WorldItem_ReactiveLockbox_Base_C` into `self["World Actor"]`, and attaches it to
+  `self.StaticMesh`. Because it is attached, `loot.lua`'s `scanWorldItems` skipped it; taking it destroyed `World Actor`
+  and ran `HandleRemoval` while leaving the spawner actor alive, so both host and guest could take a lockbox from the
+  same pedestal.
+- `BP_WorldItem_Resource_GasPumpHandle`: cable-tethered station tool (`BP_CableAttachedComponent`, `Apply Handle Spring
+  Force`, `BPI_GasPumpBase_C`) present on both sides; `tethered()` exclusion in `loot.lua` stays intentional (avoids
+  duplicate broken nozzles on pumps), and car refueling already syncs through `guestact.lua`'s `TransferFuel` hook.
+- Abandoned-car parts (`LootableTemplatePart`, loot kind P): verified `loot.lua` already has bidirectional `A`/`D`/`T`/`S`
+  sync.
+
+### Pickup sync fixes (not yet run in a two-client test copy)
+
+- **Broadcast Transmitter (`guestact.lua`):** added `markBitsTaken(o, scan)` and bidirectional `g.act.grab` / `g.act.grabbed`
+  sync (host hooks + 1 s poll for late guests; guest defers 200 ms and checks `SuccessfullyGrabbed == true` before sending;
+  host scans `ItemToGrab` and marks taken without running `ShortGrabComplete`). Mutation `nograbsync`.
+- **Grab clusters (`visual.lua`, `net.lua`):** added `nl=<N>` prop state and protected `g.vis.cluster` intent/broadcast
+  hooking `PickUpItem` & `SpawnVacuumItem`, applying monotonic `applyClusterCount` with anti-echo tracking and 3000 uu host
+  reach validation. Mutation `noclustersync`.
+- **Audio-log collectibles (`visual.lua`, `net.lua`):** added `BP_Spawn_Resource_Grab_AudioLog` to `ALLOW`, added `op=1`
+  prop state and protected `g.vis.audiolog` intent/broadcast, applying `applyAudioLogTaken` (`DataBlock_OpenLoad`,
+  `Highlight` off, `GrabbableMesh` destroyed) and calling `BP_ProgressionManager_C.LogBook:AddEntry(LogbookData)` on the
+  host when a guest takes one. Mutation `noaudiologsync`.
+- **Reactive lockboxes (`loot.lua`):** tracked `e.lockbox` / `e.hadLockbox` / `e.lb` on kind R spawners; taking `World
+  Actor` on either side syncs `S|id|lb` (with host `inReach` check) and destroys the other side's `World Actor` (running
+  `HandleRemoval`), including late async-spawn cleanup. Mutation `nolockboxsync`.
+- **Scenario:** added `test/PacificTogetherTest/Scripts/scenarios/pickupsync.lua` and registered it in `tools/run-test.ps1`
+  and `tools/run-suite.ps1`.
+- **Checks that ran:** Lua 5.3 parse (luaparse) on all shipping scripts and changed/new test scenarios; PowerShell 5.1
+  parser on `run-test.ps1`, `run-suite.ps1`, `package.ps1`, `test-launcher-package.ps1`; `csc.exe` build of `Launcher.cs`
+  (0.9.7.2); `git diff --check`. Not run: live two-client headless runs (`guestbreak`, `worldzone`, `pickupsync`,
+  `portals`) and rendered playtest (no `C:\PacificTogetherTest` copy on this PC).

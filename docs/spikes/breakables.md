@@ -51,3 +51,6 @@ Owner report: driving the host car through small trees or flying rocks breaks th
   `run-test.ps1`/`run-suite.ps1` registrations are in the working tree; headless execution was not run here (no
   `C:\PacificTogetherTest` copy). Root class seen in the pak: `BP_Destruct_ChainFence_Large_01_C` derives from
   `BP_Crash_Complex_Base_C`.
+- Audit follow-up (2026-12-30): raised `g.foliage.kick` guest reach cap from 600 to 1200 uu (wide fences, lag, car hits),
+  switched actor lookup to nearest match within 50 uu (`findBest`), added deferred break after `swapInstance` on the host,
+  and broadcast `RemoveInstance` fallback removals to guests; fixed nil `StaticMesh` guard in `guestbreak.lua`.

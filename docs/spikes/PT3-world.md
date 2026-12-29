@@ -30,7 +30,12 @@ Lane pt3-world, branch worktree-agent-a28acfaa7505fc85b. Scenarios: `worlddoors`
   copy -> `S|id|br` on `g.loot.b`, accepted by the host only within 3000 uu) sends `S`; the other side applies the game's own
   broken look (Broken, glass mesh, light 0, highlight off). A copy that rolled broken at spawn records `e.br` when it is
   registered, so it is not reported and the host's whole copy stays whole. Mutation noplasma. Guest -> host added 2026-12-28
-  for a Spark Tower plasma generator report.
+  for a Spark Tower plasma generator report; audited 2026-12-30 (`register()` sets initial `e.br` on both sides, host `S`
+  handler guards `entityAlive(e0)` and `not e0.br`, `applyBroken` logs only on success).
+- visual.lua / loot.lua (2026-12-30): grab clusters (`BP_Spawn_Resource_Grab_Multi_*`) sync `NumLeftToGrab` both ways
+  (`nl=` + `g.vis.cluster`, mutation `noclustersync`); audio-log boxes (`BP_Spawn_Resource_Grab_AudioLog`) added to `ALLOW`
+  and synced both ways (`op=1` + `g.vis.audiolog`, mutation `noaudiologsync`); reactive lockbox spawners (loot kind R) sync
+  removal of their attached `World Actor` both ways (`S|id|lb`, mutation `nolockboxsync`).
 
 ## Guesses and open questions at the time
 - #5 not reproduced: in the open the host's transmuter reaches the guest. Guess: in a small building the guest's own spawn pass rolled an

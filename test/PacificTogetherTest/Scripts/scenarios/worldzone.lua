@@ -77,7 +77,7 @@ return function(T)
             local p = T.myPawn():K2_GetActorLocation()
             if gen2 and alive(gen2) then gen2:K2_DestroyActor() end
             for _ = 1, 8 do -- want a whole one; the guest's copy may roll broken at spawn and then asks for another
-                gen2 = spawn(GEN, { X = p.X - 400 - spawned2 * 250, Y = p.Y + 1000, Z = p.Z + 20 })
+                gen2 = spawn(GEN, { X = p.X - 400 - (spawned2 % 4) * 250, Y = p.Y + 1000, Z = p.Z + 20 })
                 if gen2.Broken ~= true then break end
                 gen2:K2_DestroyActor()
             end

@@ -12,13 +12,25 @@ Network protocol **10** (same as 0.9.7): everyone needs the same 0.9.7.2 downloa
 ### Fixed
 
 - **Guest breaks reach the host:** when a guest breaks a fence, barricade or other mirrored destructible, the guest now
-  sends a validated break request to the host. The host breaks its own copy, and the usual host -> guest sync keeps both
-  sides matched; a guest-only local break no longer diverges. (Needs a live two-client check.)
+  sends a validated break request to the host. The host breaks its own copy (including completing swapped foliage instances
+  and broadcasting removed-instance fallbacks), and the usual host -> guest sync keeps both sides matched; a guest-only
+  local break no longer diverges. (Needs a live two-client check.)
 - **Guest plasma generator breaks reach the host:** breaking a plasma generator (for example at the base of a Spark
   Tower) on the guest only changed the guest's copy; the host's copy stayed whole. The guest now reports its copy's
   `Broken` state to the host, which applies the same broken look to its own copy and echoes it to every guest. A copy
   that already rolled broken at spawn is not reported, and the broken look is applied without the harvest event, so no
   drops are duplicated. (Needs a live two-client check.)
+- **Broadcast Transmitter (Q01 radio bits) duplicate pickup:** taking `BP_Resource_Narrative_Q01_RadioBitsGrabbable` on
+  the host now marks every guest's copy taken (`g.act.grabbed`), and taking it on a guest now marks and scans the host's
+  copy without granting a second Broadcast Transmitter to the host. (Needs a live two-client check.)
+- **Grab clusters, audio-log collectibles and reactive lockboxes sync both ways:**
+  - Grab clusters (`BP_Spawn_Resource_Grab_Multi_*`, e.g. Salamander nest eggs, coal, grav, biolum) now sync their
+    remaining `NumLeftToGrab` count both ways (`nl=` state + `g.vis.cluster`) for both hand grabs and the vacuum tool.
+  - Collectible audio-log boxes (`BP_Spawn_Resource_Grab_AudioLog`) are now mirrored to the guest and sync opened/taken
+    state both ways (`op=1` + `g.vis.audiolog`), adding `LogbookData` to the host's LogBook when taken by a guest.
+  - Reactive lockbox spawners (`BP_Spawn_Resource_ReactiveLockbox_*`, loot kind R) now sync removal of their attached
+    `World Actor` both ways (`S|id|lb`) so taking a lockbox on one side removes the other side's copy. (Needs a live
+    two-client check.)
 
 ## [0.9.7.1] - 2026-12-27 (preview, not yet hand-tested)
 
