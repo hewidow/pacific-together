@@ -5,14 +5,19 @@ local M = {
     PROTOCOL_VERSION = 10, -- 10: g.anomvis root rotation (pitch,yaw,roll before the parts), g.anom3.bounce smart flag; 9: g.car.placed (guest exit spot), route/routeend (guest route map), radio pos; 8: 3-4 players (net.share: "<PlayerId>|" on per-player state, targeted heal, g.car.full); 7: map icons (g.map.icons), currencies (g.st.cur), map north; 6: loot drop adoption ("K"), keypad and anchor-take messages; 5: msg.cpp chunks are confirmed ("PT1A|"); a 4 peer never confirms and a 5 sender would stall
 }
 
+local MOD_DIR = debug.getinfo(1, "S").source:match("^@(.*[\\/])Scripts[\\/]") or ""
+M.modDir = MOD_DIR
+local function stripBom(s) return s and s:gsub("^\239\187\191", "") or nil end
+
 -- Key binds the launcher writes to keybinds.txt next to the Scripts folder (missing file or bad line: default).
 local KEY_BINDS = { rescue = "F9", unstick = "F8", ping = "MiddleMouseButton", heal = "H" }
 local keyBinds = {}
 do
-    local dir = debug.getinfo(1, "S").source:match("^@(.*[\\/])Scripts[\\/]") or ""
-    local f = io.open(dir .. "keybinds.txt", "r")
+    local f = io.open(MOD_DIR .. "keybinds.txt", "r")
     if f then
+        local first = true
         for line in f:lines() do
+            if first then line, first = stripBom(line), false end
             local k, v = line:match("^%s*([%w_]+)%s*=%s*([%w_]+)%s*$")
             if k and KEY_BINDS[k] and v then keyBinds[k] = v end
         end
@@ -24,10 +29,9 @@ function M.keybind(name) return keyBinds[name] or KEY_BINDS[name] end
 -- Language the launcher writes to language.txt next to the Scripts folder ("zh": Chinese; missing or anything else: English).
 local LANGUAGE = "en"
 do
-    local dir = debug.getinfo(1, "S").source:match("^@(.*[\\/])Scripts[\\/]") or ""
-    local f = io.open(dir .. "language.txt", "r")
+    local f = io.open(MOD_DIR .. "language.txt", "r")
     if f then
-        local s = f:read("*l")
+        local s = stripBom(f:read("*l"))
         f:close()
         if s and s:match("^%s*zh") then LANGUAGE = "zh" end
     end
@@ -40,14 +44,13 @@ function M.t(en, zh) if LANGUAGE == "zh" then return zh end return en end
 -- "Copy logs" takes them all.
 local runLog
 do
-    local dir = debug.getinfo(1, "S").source:match("^@(.*[\\/])Scripts[\\/]") or ""
-    local f = io.open(dir .. "runs.txt", "r")
+    local f = io.open(MOD_DIR .. "runs.txt", "r")
     local n = f and tonumber(f:read("*l")) or 0
     if f then f:close() end
     n = n % 10 + 1
-    f = io.open(dir .. "runs.txt", "w")
+    f = io.open(MOD_DIR .. "runs.txt", "w")
     if f then f:write(n); f:close() end
-    runLog = io.open(string.format("%srun-%02d.log", dir, n), "w")
+    runLog = io.open(string.format("%srun-%02d.log", MOD_DIR, n), "w")
     -- flushed per line: Windows' C runtime has no line buffering, and a crash or a killed game lost the whole buffer (empty files)
     if runLog then runLog:write(os.date("PT run started %Y-%m-%d %H:%M:%S\n")); runLog:flush() end
 end

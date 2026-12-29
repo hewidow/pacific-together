@@ -9,6 +9,7 @@ local safety = require("safety")
 local net = require("net")
 local ov = require("overlay")
 local log = common.log
+local T = common.t
 
 local M = { REACH = 300, AIM_DEG = 25, SHARE = 0.4, COOLDOWN = 180 }
 if os.getenv("PT_MUTATE") == "noheal" then return M end
@@ -41,12 +42,16 @@ local function press()
     local target = valid(pc) and partnerInReach(pc)
     if not target then return end
     local left = readyAt - os.clock()
-    if left > 0 then ov.post(string.format("You can heal %s again in %d s", ov.nameOf(target), math.ceil(left)), "warn", "heal"); return end
+    if left > 0 then
+        local who, sec = ov.nameOf(target), math.ceil(left)
+        ov.post(common.language() == "zh" and string.format("%s 还需 %d 秒后才能再次治疗", who, sec) or string.format("You can heal %s again in %d s", who, sec), "warn", "heal")
+        return
+    end
     local id = net.idOf(target)
     if id < 0 then return end -- its PlayerState has not arrived yet
     readyAt = os.clock() + M.COOLDOWN
     net.sendTo(id, "g.heal.give", "")
-    ov.post("You patched up " .. ov.nameOf(target), "good", "heal")
+    ov.post(T("You patched up ", "你治疗了 ") .. ov.nameOf(target), "good", "heal")
     log("PT|heal given")
 end
 common.onKey(common.keybind("heal"), press)
@@ -60,7 +65,7 @@ LoopInGameThreadWithDelay(150, function()
     if safety.active() or ALWAYS then
         local pc = UEHelpers.GetPlayerController()
         local target = valid(pc) and os.clock() >= readyAt and partnerInReach(pc)
-        if ALWAYS or target then want = "[" .. common.keybind("heal") .. "] Patch up " .. (target and ov.nameOf(target) or ov.other()) end
+        if ALWAYS or target then want = "[" .. common.keybind("heal") .. "] " .. T("Patch up ", "治疗 ") .. (target and ov.nameOf(target) or ov.other()) end
     end
     ov.hint(want)
 end)
@@ -75,13 +80,13 @@ net.target("g.heal.give", function(_, _, giver)
         return
     end
     h:Adjust(m, add)
-    ov.post(ov.nameOf(giver) .. " patched you up", "good", "heal")
+    ov.post(ov.nameOf(giver) .. T(" patched you up", " 治疗了你"), "good", "heal")
     log("PT|heal got +%.0f now %.0f/%.0f", add, h.Current, h.Maximum)
 end)
 
 net.target("g.heal.full", function(_, _, id)
     readyAt = 0
-    ov.post(ov.nameOf(id) .. " is already at full health", "info", "heal")
+    ov.post(ov.nameOf(id) .. T(" is already at full health", " 的生命值已满"), "info", "heal")
 end)
 
 -- ARC Doc (the Doctor ARC's car ability, class AP_Tether_Basic): the game heals only the player who activates it (the host:

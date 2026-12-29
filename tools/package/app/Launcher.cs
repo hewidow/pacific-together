@@ -18,7 +18,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("Pacific Together launcher")]
 [assembly: System.Reflection.AssemblyProduct("Pacific Together")]
 [assembly: System.Reflection.AssemblyDescription("Installs the Pacific Together co-op mod for Pacific Drive")]
-[assembly: System.Reflection.AssemblyVersion("0.9.4.1")]
+[assembly: System.Reflection.AssemblyVersion("0.9.7.1")]
 
 static class Pal
 {
@@ -31,6 +31,7 @@ static class Loc
 {
     public static string Lang = "en";
     public static bool Zh { get { return Lang == "zh"; } }
+    public static string DocDir { get { return Zh ? @"i18n\zh-CN" : ""; } }
     public static string T(string en, string zh) { return Zh ? zh : en; }
 }
 
@@ -165,7 +166,7 @@ class DocView : RichTextBox
         foreach (var raw in md.Replace("\r", "").Split('\n'))
         {
             var l = raw.TrimEnd();
-            bool cont = l.Length > 0 && joined.Count > 0 && joined[joined.Count - 1].Length > 0 && !l.StartsWith("#") && !l.StartsWith("- ");
+            bool cont = l.Length > 0 && joined.Count > 0 && joined[joined.Count - 1].Length > 0 && !l.StartsWith("#") && !l.StartsWith("- ") && !l.StartsWith("> ");
             if (cont) joined[joined.Count - 1] += " " + l.Trim(); else joined.Add(l);
         }
         foreach (var l in joined)
@@ -175,6 +176,7 @@ class DocView : RichTextBox
             else if (l.StartsWith("## ")) Add(Clean(l.Substring(3)), UI.Head(15f, false), Pal.Amber, 0, 0, 12);
             else if (l.StartsWith("# ")) Add(Clean(l.Substring(2)), UI.Head(20f, false), Pal.Text, 0, 0, 0);
             else if (l.StartsWith("- ")) Add(Clean(l.Substring(2)), UI.Body(10.5f), Pal.Text, UI.S(22), 1, 0);
+            else if (l.StartsWith("> ")) Add(Clean(l.Substring(2)), UI.Body(10f), Pal.Teal, UI.S(14), 0, 0);
             else Add(Clean(l), UI.Body(10.5f), Pal.Dim, 0, 0, 0);
         }
         SelectionStart = 0; ScrollToCaret(); ResumeLayout();
@@ -183,7 +185,7 @@ class DocView : RichTextBox
 
 class App : Form
 {
-    static readonly string baseDir = AppDomain.CurrentDomain.BaseDirectory;  // the unzipped package
+    static string baseDir = AppDomain.CurrentDomain.BaseDirectory;  // the unzipped package
     static readonly string Data = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "", "PacificTogether");
     static readonly string Archive = Path.Combine(Data, "logs");  // UE4SS.log of earlier runs (the game empties it at every start)
     static readonly string settingsFile = Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? "", @"PacificTogether\launcher.txt");  // line 1 folder, 2 IP, 3 host|join, 4 steam|direct, 5-8 key binds, 9 language
@@ -195,7 +197,7 @@ class App : Form
     RadioButton rHost, rJoin;
     CheckBox throughSteam;
     Label status, versions;
-    PtButton install, uninstall, openLogs, collect, browse;
+    PtButton install, uninstall, openLogs, collect, browse, saveHotkeys, resetHotkeys, checkHotkeys;
     readonly List<PtButton> tabs = new List<PtButton>();
     readonly List<Control> pages = new List<Control>();
     bool busy;
@@ -270,7 +272,7 @@ class App : Form
         MinimumSize = new Size(Math.Min(MinimumSize.Width, Width), Math.Min(MinimumSize.Height, Height));
         Location = new Point(wa.Left + Math.Max(0, (wa.Width - Width) / 2), wa.Top + Math.Max(0, (wa.Height - Height) / 2));
         LoadSettings(); ShowTab(startTab); Refresh2();
-        Shown += delegate { install.Focus(); };
+        Shown += delegate { install.Focus(); if (currentTab == 4) UpdateHotkeyCheck(); };
         // while the launcher is open: each time the game has closed, its log is kept (a restart from Steam would empty it)
         bool wasRunning = false;
         var watch = new System.Windows.Forms.Timer { Interval = 5000 };
@@ -284,21 +286,47 @@ class App : Form
     {
         currentTab = i;
         for (int k = 0; k < pages.Count; k++) { pages[k].Visible = k == i; tabs[k].Selected = k == i; tabs[k].Invalidate(); }
-        if (i == 4 && hotkeyStates != null) UpdateHotkeyCheck();
+        if (i == 4 && IsHandleCreated && hotkeyStates != null) UpdateHotkeyCheck();
     }
 
     // ---- language ----
     static bool IsLanguage(string v) { v = v.Trim(); return v == "en" || v == "zh"; }
+    static void ParseSettings(IList<string> s, out string[] keys, out string lang)
+    {
+        keys = null; lang = "en";
+        if (s == null) return;
+        if (s.Count >= 10)
+        {
+            keys = new[] { s[4].Trim(), s[5].Trim(), s[7].Trim(), s[8].Trim() };
+            lang = s[9].Trim() == "zh" ? "zh" : "en";
+        }
+        else if (s.Count == 9 && IsLanguage(s[8]))
+        {
+            keys = new[] { s[4].Trim(), s[5].Trim(), s[6].Trim(), s[7].Trim() };
+            lang = s[8].Trim();
+        }
+        else if (s.Count >= 9)
+        {
+            keys = new[] { s[4].Trim(), s[5].Trim(), s[7].Trim(), s[8].Trim() };
+        }
+        else if (s.Count >= 8)
+        {
+            keys = new[] { s[4].Trim(), s[5].Trim(), s[6].Trim(), s[7].Trim() };
+        }
+        if (keys != null)
+        {
+            for (int i = 0; i < keys.Length; i++) if (keys[i].Length == 0) { keys = null; break; }
+        }
+    }
     static string ReadLanguage()
     {
         try
         {
-            var s = File.ReadAllLines(settingsFile);
-            if (s.Length >= 10) return s[9].Trim() == "zh" ? "zh" : "en";
-            if (s.Length == 9 && IsLanguage(s[8])) return s[8].Trim();
+            string[] keys; string lang;
+            ParseSettings(File.ReadAllLines(settingsFile), out keys, out lang);
+            return lang;
         }
-        catch { }
-        return "en";
+        catch { return "en"; }
     }
     static void LoadLanguage() { if (!langForced) Loc.Lang = ReadLanguage(); }
     public static void ForceLanguage(string l) { Loc.Lang = l == "zh" ? "zh" : "en"; langForced = true; }
@@ -313,7 +341,7 @@ class App : Form
 
     void ChangeLanguage(string lang)
     {
-        if (lang == Loc.Lang) return;
+        if (busy || lang == Loc.Lang) return;
         Loc.Lang = lang;
         SaveSettings();
         RestartTab = currentTab;
@@ -415,11 +443,13 @@ class App : Form
 
     static int VkOf(string canon) { int v; return KnownVks.TryGetValue(canon, out v) ? v : 0; }
 
+    TextBox[] HotkeyBoxes() { return new[] { rescueKey, unstickKey, pingKey, healKey }; }
+
     // Check each row without changing the settings: 0 = free, 1 = another program's global hotkey, 2 = can't check.
     int UpdateHotkeyCheck()
     {
         if (hotkeyStates == null) return 0;
-        var boxes = new[] { rescueKey, unstickKey, pingKey, healKey };
+        var boxes = HotkeyBoxes();
         var canon = new string[boxes.Length];
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < boxes.Length; i++)
@@ -477,6 +507,12 @@ class App : Form
             case Keys.Down: return "Down";
             case Keys.Left: return "Left";
             case Keys.Right: return "Right";
+            case Keys.LShiftKey: case Keys.ShiftKey: return "LeftShift";
+            case Keys.RShiftKey: return "RightShift";
+            case Keys.LControlKey: case Keys.ControlKey: return "LeftControl";
+            case Keys.RControlKey: return "RightControl";
+            case Keys.LMenu: case Keys.Menu: return "LeftAlt";
+            case Keys.RMenu: return "RightAlt";
             case Keys.CapsLock: return "CapsLock";
             case Keys.NumLock: return "NumLock";
             case Keys.Scroll: return "ScrollLock";
@@ -572,16 +608,17 @@ class App : Form
         row(note, SizeType.AutoSize, 0);
 
         var bf = new FlowLayoutPanel { Height = UI.S(48), WrapContents = false, Margin = new Padding(0, UI.S(10), 0, 0) };
-        var save = new PtButton(Loc.T("&Save hotkeys", "保存热键(&S)"), Kind.Primary) { Size = new Size(UI.S(160), UI.S(40)), Margin = new Padding(0, 0, UI.S(10), 0) };
-        var reset = new PtButton(Loc.T("&Reset defaults", "恢复默认(&R)"), Kind.Normal) { Size = new Size(UI.S(160), UI.S(40)), Margin = new Padding(0) };
-        var check = new PtButton(Loc.T("&Check again", "重新检测(&C)"), Kind.Normal) { Size = new Size(UI.S(140), UI.S(40)), Margin = new Padding(UI.S(10), 0, 0, 0) };
-        bf.Controls.Add(save); bf.Controls.Add(reset); bf.Controls.Add(check);
+        saveHotkeys = new PtButton(Loc.T("&Save hotkeys", "保存热键(&S)"), Kind.Primary) { Size = new Size(UI.S(160), UI.S(40)), Margin = new Padding(0, 0, UI.S(10), 0) };
+        resetHotkeys = new PtButton(Loc.T("&Reset defaults", "恢复默认(&R)"), Kind.Normal) { Size = new Size(UI.S(160), UI.S(40)), Margin = new Padding(0) };
+        checkHotkeys = new PtButton(Loc.T("&Check again", "重新检测(&C)"), Kind.Normal) { Size = new Size(UI.S(140), UI.S(40)), Margin = new Padding(UI.S(10), 0, 0, 0) };
+        bf.Controls.Add(saveHotkeys); bf.Controls.Add(resetHotkeys); bf.Controls.Add(checkHotkeys);
         row(bf, SizeType.Absolute, UI.S(58));
-        save.Click += delegate { SaveHotkeys(); };
-        check.Click += delegate { UpdateHotkeyCheck(); };
-        reset.Click += delegate
+        saveHotkeys.Click += delegate { SaveHotkeys(); };
+        checkHotkeys.Click += delegate { UpdateHotkeyCheck(); };
+        resetHotkeys.Click += delegate
         {
-            rescueKey.Text = BindDefaults[0]; unstickKey.Text = BindDefaults[1]; pingKey.Text = BindDefaults[2]; healKey.Text = BindDefaults[3];
+            var boxes = HotkeyBoxes();
+            for (int i = 0; i < boxes.Length; i++) boxes[i].Text = BindDefaults[i];
             UpdateHotkeyCheck();
             hotkeyStatus.ForeColor = Pal.Dim; hotkeyStatus.Text = Loc.T("Defaults shown. Save to keep them.", "已填入默认值。保存后生效。");
         };
@@ -595,7 +632,7 @@ class App : Form
 
     bool NormalizeHotkeys(out string problem)
     {
-        var boxes = new[] { rescueKey, unstickKey, pingKey, healKey };
+        var boxes = HotkeyBoxes();
         var seen = new List<string>();
         for (int i = 0; i < boxes.Length; i++)
         {
@@ -616,7 +653,36 @@ class App : Form
         problem = null; return true;
     }
 
-    string[] CurrentKeybinds() { return new[] { rescueKey.Text.Trim(), unstickKey.Text.Trim(), pingKey.Text.Trim(), healKey.Text.Trim() }; }
+    string[] CurrentKeybinds()
+    {
+        var boxes = HotkeyBoxes();
+        var hk = new string[boxes.Length];
+        for (int i = 0; i < boxes.Length; i++) hk[i] = boxes[i].Text.Trim();
+        return hk;
+    }
+
+    string[] ValidatedKeybindsOrSaved()
+    {
+        var raw = CurrentKeybinds();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var canon = new string[raw.Length];
+        bool ok = true;
+        for (int i = 0; i < raw.Length; i++)
+        {
+            string c;
+            if (!KnownKeys.TryGetValue(raw[i], out c) || !seen.Add(c)) { ok = false; break; }
+            canon[i] = c;
+        }
+        if (ok) return canon;
+        try
+        {
+            string[] saved; string lang;
+            ParseSettings(File.ReadAllLines(settingsFile), out saved, out lang);
+            if (saved != null) return saved;
+        }
+        catch { }
+        return LoadKeybindsFile();
+    }
 
     bool WriteKeybinds()
     {
@@ -705,29 +771,22 @@ class App : Form
     }
 
     string ReadFile(string name, string missing) { try { return File.ReadAllText(Path.Combine(baseDir, name), Encoding.UTF8); } catch { return missing; } }
-    string Doc(string en, string zh)
+    string Doc(string en, string legacyZh)
     {
         if (!Loc.Zh) return ReadFile(en, Loc.T(en + " is missing next to the app.", "应用旁边缺少 " + en + "。"));
-        var t = ReadFile(zh, null);
-        if (t != null) return t;
-        return ReadFile(en, "应用旁边缺少 " + en + " / " + zh + "。");
+        var localized = ReadFile(Path.Combine(Loc.DocDir, en), null);
+        if (localized != null) return localized;
+        if (!string.IsNullOrEmpty(legacyZh))
+        {
+            var legacy = ReadFile(legacyZh, null);
+            if (legacy != null) return legacy;
+        }
+        return ReadFile(en, "应用旁边缺少 " + Path.Combine(Loc.DocDir, en) + " / " + en + "。");
     }
 
-    // source of truth stays tools/package/README.txt: its "What works" and "Not done yet" sections up to "Install and start"
-    string LimitsMarkdown()
+    static void AppendSection(StringBuilder sb, string[] lines, int start, int end)
     {
-        if (Loc.Zh)
-        {
-            var zh = ReadFile("README.zh.txt", null);
-            if (zh != null) return zh;
-        }
-        var txt = ReadFile("README.txt", null);
-        if (txt == null) return Loc.T("README.txt is missing next to the app.", "应用旁边缺少 README.txt（或 README.zh.txt）。");
-        var lines = txt.Replace("\r", "").Split('\n');
-        int a = Array.FindIndex(lines, l => l.StartsWith("What works")), b = Array.FindIndex(lines, l => l.StartsWith("Install and start"));
-        if (a < 0 || b < a) return string.Join("\n", lines);
-        var sb = new StringBuilder("# " + Loc.T("Known limitations", "已知限制") + "\n");
-        for (int i = a; i < b; i++)
+        for (int i = start; i < end; i++)
         {
             var l = lines[i];
             if (l.Trim().Length == 0) continue;
@@ -735,7 +794,31 @@ class App : Form
             else if (l.StartsWith(" ")) sb.Append(" ").Append(l.Trim());
             else sb.Append("\n## ").Append(l);
         }
-        return sb.ToString();
+    }
+
+    // source of truth stays README.txt (and i18n\zh-CN\README.txt): render its Known issues and Features sections as Markdown
+    string LimitsMarkdown()
+    {
+        var txt = Doc("README.txt", "README.zh.txt");
+        if (txt == null || txt.StartsWith("README.txt is missing") || txt.StartsWith("应用旁边缺少 "))
+            return txt ?? Loc.T("README.txt is missing next to the app.", "应用旁边缺少 README.txt。");
+        var lines = txt.Replace("\r", "").Split('\n');
+        var sb = new StringBuilder("# " + Loc.T("Known limitations", "已知限制") + "\n");
+        string knownH = Loc.T("Known issues", "已知问题"), nextH = Loc.T("When something breaks", "出问题时");
+        string featH = Loc.T("Features", "功能"), instH = Loc.T("Install", "安装");
+        int k0 = Array.FindIndex(lines, l => l.Trim() == knownH);
+        int k1 = k0 >= 0 ? Array.FindIndex(lines, k0 + 1, l => l.Trim() == nextH) : -1;
+        int f0 = Array.FindIndex(lines, l => l.Trim() == featH);
+        int f1 = f0 >= 0 ? Array.FindIndex(lines, f0 + 1, l => l.Trim() == instH) : -1;
+        if (k0 >= 0)
+        {
+            AppendSection(sb, lines, k0, k1 > k0 ? k1 : lines.Length);
+            if (f0 >= 0 && f1 > f0) AppendSection(sb, lines, f0, f1);
+            return sb.ToString();
+        }
+        int a = Array.FindIndex(lines, l => l.StartsWith("What works")), b = Array.FindIndex(lines, l => l.StartsWith("Install and start"));
+        if (a >= 0 && b > a) { AppendSection(sb, lines, a, b); return sb.ToString(); }
+        return string.Join("\n", lines);
     }
 
     // ---- settings ----
@@ -750,16 +833,12 @@ class App : Form
         if (s[2] == "join" || (s[2] == "" && s[1] != "")) rJoin.Checked = true;
         // older launcher.txt: [folder, IP, mode, launch, rescue, unstick, unstick2, ping, heal, language] (10 lines)
         // or without the language line (9 lines ending in a key). New: [.., rescue, unstick, ping, heal, language] (9 lines).
-        string[] hk = new string[BindNames.Length];
-        bool haveSaved = false;
-        if (s.Count >= 10) { hk = new[] { s[4].Trim(), s[5].Trim(), s[7].Trim(), s[8].Trim() }; haveSaved = true; }
-        else if (s.Count == 9 && IsLanguage(s[8])) { hk = new[] { s[4].Trim(), s[5].Trim(), s[6].Trim(), s[7].Trim() }; haveSaved = true; }
-        else if (s.Count >= 9) { hk = new[] { s[4].Trim(), s[5].Trim(), s[7].Trim(), s[8].Trim() }; haveSaved = true; }
-        else if (s.Count >= 8) { hk = new[] { s[4].Trim(), s[5].Trim(), s[6].Trim(), s[7].Trim() }; haveSaved = true; }
-        if (haveSaved) for (int i = 0; i < hk.Length; i++) if (hk[i].Length == 0) haveSaved = false;
-        if (!haveSaved) hk = LoadKeybindsFile();
+        string[] hk; string lang;
+        ParseSettings(s, out hk, out lang);
+        if (hk == null) hk = LoadKeybindsFile();
         else for (int i = 0; i < hk.Length; i++) { string canon; hk[i] = KnownKeys.TryGetValue(hk[i], out canon) ? canon : BindDefaults[i]; }
-        rescueKey.Text = hk[0]; unstickKey.Text = hk[1]; pingKey.Text = hk[2]; healKey.Text = hk[3];
+        var boxes = HotkeyBoxes();
+        for (int i = 0; i < boxes.Length; i++) boxes[i].Text = hk[i];
     }
     void SaveSettings()
     {
@@ -767,7 +846,7 @@ class App : Form
         {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsFile));
             var lines = new List<string> { folder.Text.Trim(), ip.Text.Trim(), rJoin.Checked ? "join" : "host", throughSteam.Checked ? "steam" : "direct" };
-            lines.AddRange(CurrentKeybinds());
+            lines.AddRange(ValidatedKeybindsOrSaved());
             lines.Add(Loc.Lang);
             File.WriteAllLines(settingsFile, lines.ToArray());
             WriteLanguage();
@@ -802,7 +881,8 @@ class App : Form
     void SetBusy(bool b)
     {
         busy = b; UseWaitCursor = b;
-        foreach (var c in new[] { install, uninstall, collect, browse }) c.Enabled = !b;
+        foreach (var c in new Control[] { install, uninstall, collect, browse, saveHotkeys, resetHotkeys, checkHotkeys, langBox })
+            if (c != null) c.Enabled = !b;
     }
 
     static readonly Regex AddrOk = new Regex(@"^[A-Za-z0-9.:\-\[\]]{1,253}$");
@@ -822,7 +902,7 @@ class App : Form
             {
                 SetBusy(false); Refresh2();
                 if (code != 0) { Fail(Loc.T("The installer stopped. Read its message in the box below.", "安装器已停止。请查看下方文本框中的信息。")); return; }
-                WriteKeybinds(); WriteLanguage();
+                if (launch) { WriteKeybinds(); WriteLanguage(); }
                 Log(doneOk);
                 if (launch) StartGame();
             }));

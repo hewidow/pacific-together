@@ -12,7 +12,7 @@ local log = common.log
 local T = common.t
 
 local M = {}
-local DIR = (debug.getinfo(1, "S").source:match("^@(.*[\\/])Scripts[\\/]") or "")
+local DIR = common.modDir or ""
 local FILE = DIR .. "performance.txt"
 
 local ON = {

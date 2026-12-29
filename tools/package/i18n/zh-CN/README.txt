@@ -58,7 +58,7 @@ Pacific Together 0.9.7.1 - Pacific Drive 双人联机
 在**两台**电脑的启动器中点击 Copy logs（复制日志）（会附带之前运行的日志、存档和系统信息），
 把 zip 连同当时正在做什么一起发送到：https://github.com/ikeepcalm/pacific-together/issues
 日志：PenDriverPro\Binaries\Win64\ue4ss\UE4SS.log。模组会阻止游戏自带的崩溃上传：请在这里报告崩溃，
-而不是报告给游戏开发商。更多帮助：GUIDE.md。变更：CHANGELOG.md。
+而不是报告给游戏开发商。更多帮助：i18n\zh-CN\GUIDE.md。变更：i18n\zh-CN\CHANGELOG.md。
 
 卸载
 在启动器中点击 Uninstall（卸载）。存档不会被改动，但会删除整个 ue4ss 文件夹，包括其他 UE4SS 模组。

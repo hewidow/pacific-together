@@ -1,4 +1,4 @@
-# Run with Windows PowerShell: validates the release zip (-Installer) without touching an installed game or real saves.
+﻿# Run with Windows PowerShell: validates the release zip (-Installer) without touching an installed game or real saves.
 param([Parameter(Mandatory)][string]$Installer, [Parameter(Mandatory)][string]$GameExe)
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path "$PSScriptRoot\..").Path
@@ -14,8 +14,11 @@ tar -x -f (Resolve-Path $Installer).Path -C $unzipped
 if ($LASTEXITCODE) { throw 'unzip failed' }
 $cache = (Get-ChildItem -Directory $unzipped | Select-Object -First 1).FullName
 Check (-not ((tar -t -f (Resolve-Path $Installer).Path) -like '*\*')) 'zip paths use forward slashes'
-foreach ($f in 'PacificTogether.exe', 'install.ps1', 'README.txt', 'README.zh.txt', 'GUIDE.md', 'GUIDE.zh.md', 'CHANGELOG.md', 'CHANGELOG.zh.md', 'game\ue4ss\Mods\PacificTogether\version.txt', 'game\ue4ss\Mods\PacificTogetherNative\dlls\main.dll') {
+foreach ($f in 'PacificTogether.exe', 'install.ps1', 'README.txt', 'GUIDE.md', 'CHANGELOG.md', 'i18n\zh-CN\README.txt', 'i18n\zh-CN\GUIDE.md', 'i18n\zh-CN\CHANGELOG.md', 'game\ue4ss\Mods\PacificTogether\version.txt', 'game\ue4ss\Mods\PacificTogetherNative\dlls\main.dll') {
     Check (Test-Path "$cache\$f") "package has $f"
+}
+foreach ($old in 'README.zh.txt', 'GUIDE.zh.md', 'CHANGELOG.zh.md') {
+    Check (-not (Test-Path "$cache\$old")) "package root does not contain scattered $old"
 }
 $asm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$cache\PacificTogether.exe"))
 Check ($null -eq $asm.GetManifestResourceStream('payload.zip')) 'launcher carries no embedded payload'
@@ -118,5 +121,21 @@ CheckHot ($rescue.Text -eq 'F9' -and (Field 'pingKey').Text -eq 'MiddleMouseButt
 @('rescue=F9', 'unstick=F8', 'unstick2=End', 'ping=MiddleMouseButton', 'heal=H') | Set-Content $kb -Encoding Ascii
 $old = $hot.GetType().GetMethod('LoadKeybindsFile', $inst).Invoke($hot, $null)
 CheckHot ($old.Length -eq 4 -and $old[0] -eq 'F9' -and $old[1] -eq 'F8' -and $old[2] -eq 'MiddleMouseButton' -and $old[3] -eq 'H') 'old keybinds.txt drops the removed alternate key'
+# LimitsMarkdown formats Known issues as markdown headings in both languages (using i18n\zh-CN in Chinese)
+$baseField = $app.GetField('baseDir', [Reflection.BindingFlags]'Static,NonPublic')
+$origBase = $baseField.GetValue($null)
+try {
+    $baseField.SetValue($null, $cache)
+    $limEn = $hot.GetType().GetMethod('LimitsMarkdown', $inst).Invoke($hot, $null)
+    CheckHot ($limEn -match '^# Known limitations' -and $limEn -match '## Known issues') 'English LimitsMarkdown formats Known issues'
+    $app.GetMethod('ForceLanguage', [Reflection.BindingFlags]'Static,Public').Invoke($null, @('zh'))
+    $limZh = $hot.GetType().GetMethod('LimitsMarkdown', $inst).Invoke($hot, $null)
+    CheckHot ($limZh -match '^# 已知限制' -and $limZh -match '## 已知问题') 'Chinese LimitsMarkdown reads i18n\zh-CN\README.txt and formats Known issues'
+    $docZh = $hot.GetType().GetMethod('Doc', $inst).Invoke($hot, @('GUIDE.md', 'GUIDE.zh.md'))
+    CheckHot ($docZh -match '# 测试者指南') 'Chinese Doc reads i18n\zh-CN\GUIDE.md'
+} finally {
+    $app.GetMethod('ForceLanguage', [Reflection.BindingFlags]'Static,Public').Invoke($null, @('en'))
+    $baseField.SetValue($null, $origBase)
+}
 $hot.Dispose()
 Write-Output "Results: $root"

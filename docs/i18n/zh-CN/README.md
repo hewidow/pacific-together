@@ -4,16 +4,16 @@
 
 **和朋友一起玩 Pacific Drive。** 一人驾驶、一人坐副驾，一起搜刮——同一辆车、同一趟旅程、同一片奥林匹克禁区。
 
-[English](README.md) | **简体中文**
+[English](../../../README.md) | **简体中文**
 
 [![Latest release](https://img.shields.io/github/v/release/ikeepcalm/pacific-together?include_prereleases&label=download&color=e8a33d)](https://github.com/ikeepcalm/pacific-together/releases)
-[![Players](https://img.shields.io/badge/players-2-4c9a52)](#features)
+[![Players](https://img.shields.io/badge/players-2-4c9a52)](#功能)
 [![Game version](https://img.shields.io/badge/Pacific%20Drive-v1.15.0%20(Steam)-2b6cb0)](https://store.steampowered.com/app/1458140/Pacific_Drive/)
-[![Platform](https://img.shields.io/badge/platform-Windows-555)](#install)
-[![License](https://img.shields.io/badge/license-MIT-777)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows-555)](#安装)
+[![License](https://img.shields.io/badge/license-MIT-777)](../../../LICENSE)
 [![Patreon](https://img.shields.io/badge/support-Patreon-f96854?logo=patreon&logoColor=white)](https://www.patreon.com/cw/ikeepcalm)
 
-![客机（绿色）和主机（琥珀色），从对方的游戏画面看到的彼此](docs/images/two-players.png)
+![客机（绿色）和主机（琥珀色），从对方的游戏画面看到的彼此](../../images/two-players.png)
 
 </div>
 
@@ -97,7 +97,7 @@ Pacific Together 永远免费。如果你喜欢它并希望它继续发展，可
 ## 面向开发者
 
 - 源代码使用 MIT 许可。
-- 版本历史：[CHANGELOG.md](CHANGELOG.md)（中文摘译见 [CHANGELOG.zh.md](CHANGELOG.zh.md)）。
+- 版本历史：[CHANGELOG.md](../../../CHANGELOG.md)（中文摘译见 [CHANGELOG.md](CHANGELOG.md)）。
 - 编译与发布命令速查：[BUILDING.md](BUILDING.md)。
-- 安装、构建和测试流程：[docs/DEVELOPING.md](docs/DEVELOPING.md) 和 [docs/TESTING.md](docs/TESTING.md)。
-- 计划范围与待办：[docs/PLAN.md](docs/PLAN.md) 和 [docs/TASKS.md](docs/TASKS.md)。发布步骤：[docs/RELEASING.md](docs/RELEASING.md)。
+- 安装、构建和测试流程：[DEVELOPING.md](../../DEVELOPING.md) 和 [TESTING.md](../../TESTING.md)。
+- 计划范围与待办：[PLAN.md](../../PLAN.md) 和 [TASKS.md](../../TASKS.md)。发布步骤：[RELEASING.md](../../RELEASING.md)。

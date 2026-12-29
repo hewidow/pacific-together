@@ -1,6 +1,6 @@
 # 编译与发布指南（Build & Releasing）
 
-维护者用的命令清单。详细规范见 [docs/DEVELOPING.md](docs/DEVELOPING.md)、[docs/TESTING.md](docs/TESTING.md) 和 [docs/RELEASING.md](docs/RELEASING.md)。
+维护者用的命令清单。详细规范见 [DEVELOPING.md](../../DEVELOPING.md)、[TESTING.md](../../TESTING.md) 和 [RELEASING.md](../../RELEASING.md)。
 
 ## 环境要求
 
@@ -57,7 +57,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-mod-fast.ps1 -Pu
 
 ### 2.3 只改 Lua
 
-Lua 脚本在 `mod/PacificTogether/Scripts/`，会被直接复制进安装包。语法检查可用任意 Lua 5.3 解析器（本机有 `local/lua-check` 时：`node local/lua-check/parse-check.cjs`，不入库）。
+Lua 脚本在 `mod/PacificTogether/Scripts/`，会被直接复制进安装包。语法检查可用任意 Lua 5.3 解析器（本机有 `local/lua-check` 时：`node local/lua-check/parse-check.cjs mod\PacificTogether\Scripts`，不入库）。
 
 ### 2.4 只重新编译启动器
 
@@ -73,7 +73,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\package\build-app.ps1 
 local\launcher-check\PacificTogether.exe --shot local\shot.png --tab 4 --lang zh --scale 1.25
 ```
 
-（要读取文档标签页时，把 exe 放到和 `README.txt`、`GUIDE.md`、`CHANGELOG.md` 等同级的目录，例如打包后的 `dist\...\`。）
+（要读取文档标签页时，把 exe 放到和 `README.txt`、`GUIDE.md`、`CHANGELOG.md` 以及 `i18n\zh-CN\` 同级的目录，例如打包后的 `dist\...\`。）
 
 ### 2.5 测试
 
@@ -91,7 +91,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\run-suite.ps1         
 
 - `MOD_VERSION = "<版本>"` → `PacificTogether-<版本>-dev-<短commit>`
 
-打包前确认 `PROTOCOL_VERSION`（联机协议）和 native 的 `NATIVE_VERSION`（`dllmain.cpp`）是否需要一起改；同步 `CHANGELOG.md`、`CHANGELOG.zh.md`、`tools/package/README*.txt`、`GUIDE*.md`、`docs/RELEASING.md` 里的版本号。
+打包前确认 `PROTOCOL_VERSION`（联机协议）和 native 的 `NATIVE_VERSION`（`dllmain.cpp`）是否需要一起改；同步 `CHANGELOG.md`、`docs/i18n/zh-CN/CHANGELOG.md`、`README.md`、`docs/i18n/zh-CN/README.md`、`tools/package/README.txt`、`tools/package/i18n/zh-CN/README.txt`、`tools/package/GUIDE.md`、`tools/package/i18n/zh-CN/GUIDE.md`、`docs/RELEASING.md` 与 `tools/package/app/Launcher.cs` 里的版本号。
 
 ### 提交后再打包
 
@@ -119,7 +119,7 @@ dist\PacificTogether-<label>-<短commit>\             未压缩目录
 dist\SHA256SUMS.txt                                  两个 zip 的 SHA-256
 ```
 
-脚本会解压钉住的 UE4SS、调用 `tools\build-mod-fast.ps1 -Public` 生成公共版 `main.dll`、编译启动器、再用 `tar` 打 zip。修改 native 代码后请先按第 2 节更新构建产物。
+脚本会解压钉住的 UE4SS、调用 `tools\build-mod-fast.ps1 -Public` 生成公共版 `main.dll`、复制中文文档到 `i18n\zh-CN\`、编译启动器、再用 `tar` 打 zip。修改 native 代码后请先按第 2 节更新构建产物。
 
 ### 校验安装包
 
@@ -135,7 +135,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-launcher-package.
 
 - 在合并后的候选提交上跑完整回归套件（`tools\run-suite.ps1`），记录 summary；新玩法检查要有失败的 mutation 验证；核心场景在 150 ms 延迟、2% 丢包下通过。
 - 人工完整流程手玩 + 双账号 Steam 加入验证（历史通过不能代替新构建）。
-- 更新 CHANGELOG；确认游戏版本/哈希与 [CLAUDE.md](CLAUDE.md) 一致，确认钉住的 UE4SS 压缩包哈希。
+- 更新 CHANGELOG；确认游戏版本/哈希与 [CLAUDE.md](../../../CLAUDE.md) 一致，确认钉住的 UE4SS 压缩包哈希。
 - 1.0 前完成两小时 soak 和防火墙外崩溃上传证明。
 - 生成 Release 说明、上传两个 zip 与 `SHA256SUMS.txt`，标记 prerelease（1.0 前）。
 

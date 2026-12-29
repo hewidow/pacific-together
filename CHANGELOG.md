@@ -16,9 +16,9 @@ Network protocol **10** (same as 0.9.7): everyone needs the same 0.9.7.1 downloa
 - **Hotkey conflict check:** the launcher's **Hotkeys** tab shows whether another program has claimed a key as a global
   hotkey. Saving still works, with a warning naming the conflicting keys. Mouse keys are not checked.
 - **Language:** the launcher footer switches between **English** and **中文**. It changes the launcher, this PC's rescue
-  menu (including performance, weather and task results) and the bundled README/GUIDE docs; it writes `language.txt` into
-  the installed mod and only affects this PC. Chinese docs added as `README.zh-CN.md`, `README.zh.txt`, `GUIDE.zh.md`
-  and `CHANGELOG.zh.md`.
+  menu (including performance, weather, heal and task results) and the bundled README/GUIDE/CHANGELOG docs; it writes
+  `language.txt` into the installed mod and only affects this PC. Chinese docs live under `docs/i18n/zh-CN/` in the repo
+  and `i18n/zh-CN/` inside the release zip.
 - **Rescue menu alone:** the menu opens while playing alone. Partner actions (teleport) say there is no partner; the local
   tools (performance mode and check, the host's co-op weather, story tasks) work on their own.
 - **Localized story tasks:** the rescue menu's Story tasks page shows the game's own task and mission titles (Chinese when

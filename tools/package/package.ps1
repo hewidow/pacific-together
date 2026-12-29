@@ -32,7 +32,9 @@ Copy-Item "$native\enabled.txt" $ndst
 if ($LASTEXITCODE) { throw "public native build failed ($LASTEXITCODE)" }
 if ([IO.File]::ReadAllText("$ndst\dlls\main.dll", [Text.Encoding]::ASCII) -match 'PTNative_Test|PTNative_ReloadLua') { throw "public main.dll still has test natives" }
 Set-Content "$dst\version.txt" $name -Encoding ascii  # install.ps1 skips the copy and backup when this matches
-Copy-Item "$PSScriptRoot\install.ps1", "$PSScriptRoot\install.cmd", "$PSScriptRoot\README.txt", "$PSScriptRoot\README.zh.txt", "$PSScriptRoot\GUIDE.md", "$PSScriptRoot\GUIDE.zh.md", "$Repo\CHANGELOG.md", "$Repo\CHANGELOG.zh.md" $stage
+Copy-Item "$PSScriptRoot\install.ps1", "$PSScriptRoot\install.cmd", "$PSScriptRoot\README.txt", "$PSScriptRoot\GUIDE.md", "$Repo\CHANGELOG.md" $stage
+$zhStage = New-Item -ItemType Directory -Force "$stage\i18n\zh-CN"
+Copy-Item "$PSScriptRoot\i18n\zh-CN\README.txt", "$PSScriptRoot\i18n\zh-CN\GUIDE.md", "$Repo\docs\i18n\zh-CN\CHANGELOG.md" $zhStage
 
 & "$PSScriptRoot\build-app.ps1" -Out "$stage\PacificTogether.exe"
 # tar (bsdtar, in Windows 10+) writes '/' separators; PowerShell 5.1's zip writes backslashes, which some unzip tools mangle

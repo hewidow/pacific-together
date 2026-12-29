@@ -90,6 +90,7 @@ local function resyncHere()
     elseif st and st.resend then st.resend() end
 end
 local function resync()
+    if not safety.active() then return T("Partner not found", "未找到搭档") end
     resyncHere()
     if safety.guest() then net.toHost("g.rescue.sync", "") else net.toGuests("g.rescue.sync", "") end
     log("PT|rescue resync (%s)", safety.guest() and "guest" or "host")
@@ -309,6 +310,11 @@ local function rowClass(cls)
     return cls
 end
 
+local function parseTaskRow(r)
+    if type(r) ~= "string" then return nil end
+    return r:match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)\t([^\t]*)\t?([^\t]*)\t?([^\t]*)$")
+end
+
 local function show(note)
     if page == nil then ov.panel(nil) return end
     local L = { page == "main" and T("Rescue", "救援") or T("Story tasks", "剧情任务") } -- the card's title (overlay.lua)
@@ -331,10 +337,14 @@ local function show(note)
         L[#L + 1] = " "
         L[#L + 1] = "[" .. common.keybind("rescue") .. "]  " .. T("Close", "关闭")
     else
-        if #tasks == 0 then L[#L + 1] = T("No open story tasks (waiting for the host...)", "没有未完成的剧情任务（等待主机...）") end
+        if #tasks == 0 then
+            L[#L + 1] = safety.guest()
+                and T("No open story tasks (waiting for the host...)", "没有未完成的剧情任务（等待主机...）")
+                or T("No open story tasks", "没有未完成的剧情任务")
+        end
         for i, r in ipairs(tasks) do
             if i > 9 then break end
-            local _, mis, _, name, cls, title, mtitle = r:match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)\t([^\t]+)\t?([^\t]*)\t?([^\t]*)$")
+            local _, mis, _, name, cls, title, mtitle = parseTaskRow(r)
             if cls == "asleep after a DLC chapter" or cls == "next quest" then
                 L[#L + 1] = string.format("%d  %s  (%s, %s)", i, name and rowName(name) or "?", rowClass(cls), mis and short(mis) or "?")
             else
@@ -371,7 +381,7 @@ net.on("g.rescue.do", function(pc, data)
 end)
 
 local function doTask(i)
-    local obj, mis, idx, name, _, title = (tasks[i] or ""):match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)\t([^\t]*)\t?([^\t]*)")
+    local obj, mis, idx, name, _, title = parseTaskRow(tasks[i])
     if not obj then return T("No task ", "没有任务 ") .. tostring(i) end
     if safety.guest() then
         net.toHost("g.rescue.do", string.format("%s\t%s\t%s", obj, mis, idx))
@@ -426,11 +436,12 @@ local function run(w)
         if cmd == "menu" then run("menu"); r = page or "closed"
         elseif cmd == "tp" then r = teleport() elseif cmd == "sync" then r = resync() elseif cmd == "unstick" then r = unstick()
         elseif cmd == "tasks" then
-            if page then page, armed = "tasks", nil; askTasks(); show() end
+            askTasks()
+            if page then page, armed = "tasks", nil; show() end
             r = "tasks asked"
         elseif cmd == "do" then
             local n = tonumber(arg)
-            if not n then for i, t in ipairs(tasks) do if select(4, t:match("^([^\t]+)\t([^\t]+)\t(%d+)\t([^\t]+)")) == arg then n = i break end end end
+            if not n then for i, t in ipairs(tasks) do if select(4, parseTaskRow(t)) == arg then n = i break end end end
             r = n and doTask(n) or ("no task " .. arg)
         end
         log("PT|rescue console %s -> %s", w, tostring(r))

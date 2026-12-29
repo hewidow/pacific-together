@@ -5,7 +5,7 @@
 **Play Pacific Drive with a friend.** One drives, one rides shotgun, both scavenge - the same car, the same run, the same
 Olympic Exclusion Zone.
 
-**English** | [简体中文](README.zh-CN.md)
+**English** | [简体中文](docs/i18n/zh-CN/README.md)
 
 [![Latest release](https://img.shields.io/github/v/release/ikeepcalm/pacific-together?include_prereleases&label=download&color=e8a33d)](https://github.com/ikeepcalm/pacific-together/releases)
 [![Players](https://img.shields.io/badge/players-2-4c9a52)](#features)
@@ -124,6 +124,6 @@ Pacific Together is free and always will be. If you enjoy it and want to see it 
 
 - Source code is MIT licensed. 
 - Version history: [CHANGELOG.md](CHANGELOG.md). 
-- Build and release command sheet: [BUILDING.md](BUILDING.md). 
+- Build and release command sheet (中文): [docs/i18n/zh-CN/BUILDING.md](docs/i18n/zh-CN/BUILDING.md).
 - Setup, building and the test workflow: [docs/DEVELOPING.md](docs/DEVELOPING.md) and [docs/TESTING.md](docs/TESTING.md). 
 - Planned scope and open work: [docs/PLAN.md](docs/PLAN.md) and [docs/TASKS.md](docs/TASKS.md). Release steps: [docs/RELEASING.md](docs/RELEASING.md).

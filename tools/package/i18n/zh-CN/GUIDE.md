@@ -17,7 +17,7 @@
 
 不使用启动器时（Nexus Mods 下载不含启动器；在解压文件夹中）：主机/Steam 用 `install.cmd`，直连 IP 用 `install.cmd -Join <主机 IP>`，
 然后启动 `PenDriverPro\Binaries\Win64\PenDriverPro-Win64-Shipping.exe`（或通过 Steam 启动）。
-游戏或模组版本不匹配会拒绝加入；构建号不同只会记录日志，此类组合尚未测试。功能和已知问题见 `README.txt`（或 `README.zh.txt`）。
+游戏或模组版本不匹配会拒绝加入；构建号不同只会记录日志，此类组合尚未测试。功能和已知问题见 `README.txt`（中文见 `i18n\zh-CN\README.txt`）。
 
 ## 自定义音乐
 
