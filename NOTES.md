@@ -2046,3 +2046,20 @@ guest healed from the minimum to 2-5 % inside the arrival grace counted as dead.
   parser on `run-test.ps1`, `run-suite.ps1`, `package.ps1`, `test-launcher-package.ps1`; `csc.exe` build of `Launcher.cs`
   (0.9.7.2); `git diff --check`. Not run: live two-client headless runs (`guestbreak`, `worldzone`, `pickupsync`,
   `portals`) and rendered playtest (no `C:\PacificTogetherTest` copy on this PC).
+
+### Zero-game closed-loop Lua test framework (`tools/test-0972.ps1`)
+
+- Added a reusable single-machine, zero-game multi-peer (Host + N Guests) UE4/UE4SS mock runtime (`tools/tests/ue4mock.lua`),
+  a 31-check closed-loop `0.9.7.2` sync test suite (`tools/tests/test-0972-sync.lua`), and a one-command PowerShell runner
+  (`tools/test-0972.ps1`) compiling the repo's pinned UE4SS Lua 5.4.7 interpreter into `local/lua-tests/lua.exe`.
+- Loads unmodified shipping scripts (`net.lua`, `foliage.lua`, `visual.lua`, `loot.lua`, `guestact.lua`, `replica.lua`,
+  `itemmotion.lua`) over a virtual `PTNative_Msg*` bus with real handshake (`g.net.ack`/`g.net.cap`/`g.net.ready`/`g.net.baseline`),
+  `g.net.intent` protection, deterministic virtual time, Pre-Hook dispatch, and Blueprint-faithful mock actors.
+- **Checks that ran:** `powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-0972.ps1` **31/31 PASS** (covering
+  `net.lua` intent wrapping/holding/spoof rejection, map-change epoch reset, guest breakables + FISM swap + ISM remove,
+  plasma generator whole/broken/spawn-broken/range/destroyed-actor safety, Broadcast Transmitter host-first/guest-first/late-poll/full-inventory,
+  grab clusters hand-pick/vacuum/depletion, audio-log open + host LogBook credit, reactive lockboxes host-first/guest-first/async-late-spawn/W-scan exclusion,
+  and all 6 failing mutations `noguestbreak`, `noplasma`, `nograbsync`, `noclustersync`, `noaudiologsync`, `nolockboxsync`);
+  `tools\test-item-tint-wire.lua` **10/10 PASS**; PowerShell 5.1 syntax check on `tools\test-0972.ps1` (0 errors).
+- **Scope boundary:** Proves shipping Lua state machines, hook dispatch, wire gating, anti-echo/range checks, and mutations
+  in-process; does not replace live UE4 two-client tests for cooked Blueprint execution, native C++ hooks, physics/rendering, or Steam transport.

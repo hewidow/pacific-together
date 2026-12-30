@@ -133,6 +133,21 @@ guest autojoins; `-Fixture coop-garage|coop-zone|coop-gateway` loads an owner-su
 `-Port`, `-ResX` and `-ResY`. Close both games or press Ctrl+C to end the session and restore saves.
 This helper does not give the guest a live console; use MCP for live debugging.
 
+## Offline Lua closed-loop tests (no game required)
+
+Pure-Lua sync and protocol logic can be tested locally in ~1 second without installing test copies, launching Pacific Drive, or signing into Steam:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-0972.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-0972.ps1 -Filter mutation
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-radio-music.ps1
+```
+
+- `tools/tests/ue4mock.lua` provides a reusable in-process multi-peer (Host + N Guests) UE4/UE4SS mock runtime with virtual time, Pre-Hook dispatch, `PTNative_Msg*` routing, and Blueprint-faithful actor factories so unmodified shipping scripts (`net.lua`, `foliage.lua`, `visual.lua`, `loot.lua`, `guestact.lua`, etc.) run end-to-end.
+- `tools/tests/test-0972-sync.lua` verifies `0.9.7.2` intent protection/baseline gating, map-change resets, guest breakables, plasma generators, Broadcast Transmitters, grab clusters, audio-log collectibles, reactive lockboxes, and all six failing mutations (`noguestbreak`, `noplasma`, `nograbsync`, `noclustersync`, `noaudiologsync`, `nolockboxsync`).
+- The runner compiles the repo's pinned UE4SS Lua 5.4.7 interpreter once into `local/lua-tests/lua.exe` (git-ignored) and reuses it on subsequent runs (pass `-RebuildLua` to rebuild).
+- Offline mock tests prove Lua state machines, hook wiring, protocol encoding/gating, range/echo guards, and mutations; they do **not** replace live two-client UE4 tests for cooked asset loading, native C++ hooks, physics/visual rendering, or Steam transport.
+
 ## Live bug-fix loop
 
 1. Start MCP `session_start players=2 headless=false seconds=3600` with the required fixture.
