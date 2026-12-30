@@ -200,6 +200,9 @@ local function xform(o)
     local sc = (math.abs(s.X - 1) + math.abs(s.Y - 1) + math.abs(s.Z - 1) < 0.001) and "-" or string.format("%.3f,%.3f,%.3f", s.X, s.Y, s.Z)
     return string.format("%.1f,%.1f,%.1f", p.X, p.Y, p.Z), string.format("%.1f,%.1f,%.1f", r.Pitch, r.Yaw, r.Roll), sc
 end
+local clusterLast, audioLogSent = {}, {}
+RegisterLoadMapPreHook(function() clusterLast, audioLogSent = {}, {} end)
+
 local function state(o)
     local t = {}
     local ok, v = pcall(function() return o.CurrentState end)
@@ -209,11 +212,15 @@ local function state(o)
     ok, v = pcall(function() return o.IsBroken end)
     if ok and v then t[#t + 1] = "br=1" end
     local hasNl, nl = pcall(function() return o.NumLeftToGrab end) -- grab clusters (BP_Spawn_Resource_Grab_Multi_*): remaining items
-    if hasNl and type(nl) == "number" then t[#t + 1] = "nl=" .. math.floor(nl) end
-    local hasOp, op = pcall(function() return o.open end) -- collectible audio log box (BP_Spawn_Resource_Grab_AudioLog): opened state
+    if hasNl and type(nl) == "number" then
+        local n = math.floor(nl)
+        if clusterLast[o:GetAddress()] == nil then clusterLast[o:GetAddress()] = n end
+        t[#t + 1] = "nl=" .. n
+    end
+    local hasOp, op = pcall(function() return o.open end) -- collectible audio log box (BP_Spawn_Resource_Grab_AudioLog): taken state
     if hasOp and type(op) == "boolean" then
         local ok2, gr = pcall(function() return o.SuccessfullyGrabbed == true end)
-        if op or (ok2 and gr) then t[#t + 1] = "op=1" end
+        if ok2 and gr then t[#t + 1] = "op=1" end
     elseif not (hasNl and type(nl) == "number") then
         ok, v = pcall(function() return o.SuccessfullyGrabbed end) -- an ARC anchor structure someone pulled: the other side's copy goes
         if ok and v == true then t[#t + 1] = "tk=1" end
@@ -499,9 +506,6 @@ local function applyMeshes(a, list)
     if set + #spare > 0 then log("PT|visual building %s meshes as the host's: %d set, %d hidden", a:GetFName():ToString(), set, #spare) end
 end
 
-local clusterLast, audioLogSent = {}, {}
-RegisterLoadMapPreHook(function() clusterLast, audioLogSent = {}, {} end)
-
 -- Grab clusters (BP_Spawn_Resource_Grab_Multi_*): reduce remaining items to `want` without granting a duplicate item.
 local function applyClusterCount(a, want)
     if M.mutate == "noclustersync" or not live(a) then return false end
@@ -559,7 +563,12 @@ local function applyState(a, st)
     local sm = st:match("sm=([^;]*)")
     if sm then pcall(applyMeshes, a, sm) end
     local nl = tonumber(st:match("nl=(%d+)"))
-    if nl ~= nil then pcall(applyClusterCount, a, nl); return end
+    if nl ~= nil then
+        local okC, cur = pcall(function() return a.NumLeftToGrab end)
+        if okC and type(cur) == "number" and clusterLast[a:GetAddress()] == nil then clusterLast[a:GetAddress()] = math.floor(cur) end
+        pcall(applyClusterCount, a, nl)
+        return
+    end
     if st:find("op=1", 1, true) then pcall(applyAudioLogTaken, a, false); return end
     if st:find("tk=1", 1, true) then
         -- already taken here by the host's g.vis.anchortaken (its sound and fade still playing): left as the game leaves a pulled one
@@ -769,42 +778,58 @@ net.on("g.vis.anchor", function(_, name)
 end)
 
 -- Grab clusters (BP_Spawn_Resource_Grab_Multi_Base): sync remaining count both ways immediately on hand pick or vacuum.
+-- Blueprint RegisterHook callbacks fire after the Blueprint body (ProcessLocalScriptFunctionPostCallback), so NumLeftToGrab
+-- and PickUpItem's out.Success are already updated when the callback runs.
 local CLUSTER_BASE = "/Game/Gameplay/Resources/BP_Spawn_Resource_Grab_Multi_Base.BP_Spawn_Resource_Grab_Multi_Base_C"
 local clusterHooked = {}
-local function onClusterUse(self)
+local function emitClusterCount(a, after)
+    clusterLast[a:GetAddress()] = after
+    if not safety.guest() then
+        local name = a:GetFName():ToString()
+        net.toGuests("g.vis.cluster", name .. "|" .. tostring(after))
+        log("PT|visual host cluster %s left=%d", name, after)
+    else
+        local name = doorName(a)
+        if name then
+            net.toHost("g.vis.cluster", name .. "|" .. tostring(after))
+            log("PT|visual guest cluster %s left=%d", name, after)
+        end
+    end
+end
+local function onClusterPickUp(self, _toHand, successParam)
     if not (M.enabled and safety.active()) or M.mutate == "noclustersync" then return end
     local a = self:get()
     if not live(a) then return end
-    local okB, before = pcall(function() return a.NumLeftToGrab end)
-    if not (okB and type(before) == "number") then return end
-    local addr, isGuest = a:GetAddress(), safety.guest()
-    local prev = clusterLast[addr] or before
-    common.defer(100, function()
-        if not (M.enabled and safety.active() and live(a)) then return end
-        local okA, after = pcall(function() return a.NumLeftToGrab end)
-        if not (okA and type(after) == "number") then return end
-        after = math.max(0, math.floor(after))
-        if after >= prev or (clusterLast[addr] ~= nil and after >= clusterLast[addr]) then return end
-        clusterLast[addr] = after
-        if not isGuest then
-            local name = a:GetFName():ToString()
-            net.toGuests("g.vis.cluster", name .. "|" .. tostring(after))
-            log("PT|visual host cluster %s left=%d", name, after)
-        else
-            local name = doorName(a)
-            if name then
-                net.toHost("g.vis.cluster", name .. "|" .. tostring(after))
-                log("PT|visual guest cluster %s left=%d", name, after)
-            end
-        end
-    end)
+    local okS, picked = pcall(function() return successParam and successParam:get() end)
+    if okS and picked == false then return end
+    local okA, after = pcall(function() return a.NumLeftToGrab end)
+    if not (okA and type(after) == "number") then return end
+    after = math.max(0, math.floor(after))
+    local addr = a:GetAddress()
+    if (clusterLast[addr] ~= nil and after < clusterLast[addr]) or (clusterLast[addr] == nil and (not okS or picked == true)) then
+        emitClusterCount(a, after)
+    end
+end
+local function onClusterVacuum(self)
+    if not (M.enabled and safety.active()) or M.mutate == "noclustersync" then return end
+    local a = self:get()
+    if not live(a) then return end
+    local okA, after = pcall(function() return a.NumLeftToGrab end)
+    if not (okA and type(after) == "number") then return end
+    after = math.max(0, math.floor(after))
+    local addr = a:GetAddress()
+    local okG, grabbed = pcall(function() return a.SuccessfullyGrabbed == true end)
+    if (clusterLast[addr] ~= nil and after < clusterLast[addr]) or (clusterLast[addr] == nil and (after > 0 or (okG and grabbed))) then
+        emitClusterCount(a, after)
+    end
 end
 local function hookClusters()
     if M.mutate == "noclustersync" then return end
-    for _, fn in ipairs({ "PickUpItem", "SpawnVacuumItem" }) do
-        if not clusterHooked[fn] then
-            clusterHooked[fn] = pcall(RegisterHook, CLUSTER_BASE .. ":" .. fn, onClusterUse)
-        end
+    if not clusterHooked.PickUpItem then
+        clusterHooked.PickUpItem = pcall(RegisterHook, CLUSTER_BASE .. ":PickUpItem", onClusterPickUp)
+    end
+    if not clusterHooked.SpawnVacuumItem then
+        clusterHooked.SpawnVacuumItem = pcall(RegisterHook, CLUSTER_BASE .. ":SpawnVacuumItem", onClusterVacuum)
     end
 end
 local function guestInReach(pc, o, maxDist)
@@ -856,8 +881,7 @@ local function onAudioLogUse(self)
     common.defer(200, function()
         if not (M.enabled and safety.active() and live(a)) or audioLogSent[addr] then return end
         local okG, gr = pcall(function() return a.SuccessfullyGrabbed == true end)
-        local okO, op = pcall(function() return a.open == true end)
-        if not ((okG and gr) or (okO and op)) then return end
+        if not (okG and gr) then return end
         audioLogSent[addr] = true
         if not isGuest then
             local name = a:GetFName():ToString()

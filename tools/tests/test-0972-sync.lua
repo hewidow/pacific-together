@@ -884,6 +884,266 @@ test("lockbox [MUTATION nolockboxsync]: guest take must NOT destroy host lockbox
 end)
 
 -- ============================================================================
+-- Suite 8: Post-Hook regressions, real common/safety fidelity, & latency races
+-- ============================================================================
+
+test("clusters: post-hook first pick before prop scan syncs 3->2 and full-inventory PickUpItem is ignored", function()
+    local sim = makeReadySession({ guests = 1 })
+    -- Spawn a brand-new placed cluster on host and guest AFTER handshake so state(o) has NOT scanned it yet (clusterLast == nil)
+    local hCluster = sim.host:spawnGrabCluster("BP_Spawn_Resource_Grab_Multi_CoalCluster_Large_C", {
+        name = "BP_PlacedCluster_Unseeded_1",
+        loc = { X = 180, Y = 0, Z = 0 },
+        placed = true,
+        count = 3,
+    })
+    local gCluster = sim.guests[1]:spawnGrabCluster("BP_Spawn_Resource_Grab_Multi_CoalCluster_Large_C", {
+        name = "BP_PlacedCluster_Unseeded_1",
+        loc = { X = 180, Y = 0, Z = 0 },
+        placed = true,
+        count = 3,
+        inventoryFull = true,
+    })
+
+    -- Full inventory PickUpItem on guest (out.Success == false) must NOT send g.vis.cluster or decrement host
+    sim.wireLog = {}
+    gCluster:PickUpItem(true, {})
+    sim:advance(0.6)
+    assertEq(gCluster.NumLeftToGrab, 3, "guest count unchanged when inventory full")
+    assertEq(hCluster.NumLeftToGrab, 3, "host count unchanged when guest inventory full")
+    assertEq(countWire(sim, function(m) return m.data:find("g.vis.cluster", 1, true) ~= nil end), 0, "no g.vis.cluster sent on failed PickUpItem")
+
+    -- Free inventory and pick immediately (while clusterLast is still nil!): Post-Hook must see out.Success == true and sync 3->2
+    gCluster.inventoryFull = false
+    gCluster:PickUpItem(true, {})
+    sim:advance(0.6)
+    assertEq(gCluster.NumLeftToGrab, 2, "guest decremented 3->2")
+    assertEq(hCluster.NumLeftToGrab, 2, "host decremented 3->2 from unseeded post-hook pick")
+    sim:assertNoErrors()
+end)
+
+test("audiolog: full-inventory interact opens lid locally without destroying host item; retry after freeing space syncs", function()
+    local hLog
+    local sim = makeReadySession({
+        guests = 1,
+        setupBeforeLoad = function(s)
+            hLog = s.host:spawnAudioLog({ loc = { X = 420, Y = 50, Z = 0 }, logbookPath = "/Game/Gameplay/Narrative/Logbook/LOG_FULL.LOG_FULL" })
+        end,
+    })
+    local gLog = findNearestActor(sim.guests[1], "BP_Spawn_Resource_Grab_AudioLog_C", 420, 50, 0, 10)
+    assertTrue(gLog ~= nil, "mirrored audio log exists")
+
+    -- Guest interacts while inventory is full: box lid opens locally, cassette stays inside, host must NOT lose item
+    gLog.inventoryFull = true
+    sim.wireLog = {}
+    gLog["BndEvt__Highlight_K2Node_ComponentBoundEvent_0_OnHighlightInteract__DelegateSignature"](gLog)
+    sim:advance(1.5)
+
+    assertEq(gLog.open, true, "guest box lid opened locally")
+    assertEq(gLog.SuccessfullyGrabbed, false, "guest did not receive cassette with full inventory")
+    assertEq(gLog.GrabbableMesh:IsValid(), true, "guest cassette mesh kept intact")
+    assertEq(hLog.open, false, "host audio log stays closed")
+    assertEq(hLog.SuccessfullyGrabbed, false, "host audio log stays available")
+    assertEq(hLog.GrabbableMesh:IsValid(), true, "host cassette mesh NOT destroyed")
+    assertEq(#sim.host.logbook, 0, "host LogBook stays empty")
+    assertEq(countWire(sim, function(m) return m.data:find("g.vis.audiolog", 1, true) ~= nil end), 0, "no g.vis.audiolog sent on full inventory")
+
+    -- Guest frees a slot and grabs the cassette: must now sync to host + LogBook
+    gLog.inventoryFull = false
+    gLog:ShortGrabComplete({})
+    sim:advance(1.5)
+    assertEq(gLog.SuccessfullyGrabbed, true, "guest grabbed cassette after freeing inventory")
+    assertEq(hLog.open, true, "host audio log opened after real grab")
+    assertEq(hLog.SuccessfullyGrabbed, true, "host audio log marked taken")
+    assertEq(hLog.GrabbableMesh:IsValid(), false, "host cassette mesh destroyed after real grab")
+    assertEq(#sim.host.logbook, 1, "host LogBook credited after real grab")
+    sim:assertNoErrors()
+end)
+
+test("radiobits: Long Grab Complete syncs bidirectionally without duplicate item", function()
+    local hRadio, g1Radio, g2Radio
+    local sim = makeReadySession({
+        guests = 2,
+        setupBeforeLoad = function(s)
+            hRadio = s.host:spawnRadioBits({ loc = { X = 110, Y = 110, Z = 0 } })
+            g1Radio = s.guests[1]:spawnRadioBits({ loc = { X = 110, Y = 110, Z = 0 } })
+            g2Radio = s.guests[2]:spawnRadioBits({ loc = { X = 110, Y = 110, Z = 0 } })
+        end,
+    })
+    g1Radio["Long Grab Complete"](g1Radio)
+    sim:advance(2.5)
+    assertEq(#sim.guests[1].inventory, 1, "guest1 got 1 item via Long Grab Complete")
+    assertEq(#sim.host.inventory, 0, "host got no duplicate item")
+    assertEq(hRadio.SuccessfullyGrabbed, true, "host marked taken")
+    assertEq(#sim.host.scanned, 1, "host scanned ItemToGrab")
+    assertEq(g2Radio.SuccessfullyGrabbed, true, "guest2 synced taken")
+    sim:assertNoErrors()
+end)
+
+test("runtime: real common.lua PTNative_Find rejects unknown hook & real safety.lua blocks guest SaveGame slot", function()
+    local sim = makeReadySession({ guests = 1 })
+    local okBad, errBad = pcall(sim.guests[1].env.RegisterHook, "/Game/Nope.Nope_C:BadFn", function() end)
+    assertEq(okBad, false, "unknown UFunction RegisterHook must fail fast via PTNative_Find")
+    assertTrue(tostring(errBad):find("is not loaded", 1, true) ~= nil, "common.lua error mentions 'is not loaded'")
+
+    local guestSlot = select(1, sim.guests[1]:callNative(
+        "/Script/PenDriverPro.BaseSaveGameManager:SaveGame",
+        sim.guests[1].saveMgr,
+        function(_, slot) return slot end,
+        3
+    ))
+    local hostSlot = select(1, sim.host:callNative(
+        "/Script/PenDriverPro.BaseSaveGameManager:SaveGame",
+        sim.host.saveMgr,
+        function(_, slot) return slot end,
+        3
+    ))
+    assertEq(guestSlot, -1, "real safety.lua pre-hook rewrites guest SaveGame slot to -1")
+    assertEq(hostSlot, 3, "real safety.lua leaves host SaveGame slot untouched")
+    sim:assertNoErrors()
+end)
+
+test("concurrency: simultaneous dual-guest grabs under 80ms latency converge cleanly with zero errors", function()
+    local hCluster, hRadio, g1Radio, g2Radio, hLog, hBox
+    local sim = makeReadySession({
+        guests = 2,
+        setupBeforeLoad = function(s)
+            hCluster = s.host:spawnGrabCluster("BP_Spawn_Resource_Grab_Multi_CoalCluster_Large_C", { loc = { X = 200, Y = 0, Z = 0 }, count = 3 })
+            hRadio = s.host:spawnRadioBits({ loc = { X = 220, Y = 0, Z = 0 } })
+            g1Radio = s.guests[1]:spawnRadioBits({ loc = { X = 220, Y = 0, Z = 0 } })
+            g2Radio = s.guests[2]:spawnRadioBits({ loc = { X = 220, Y = 0, Z = 0 } })
+            hLog = s.host:spawnAudioLog({ loc = { X = 240, Y = 0, Z = 0 }, logbookPath = "/Game/Gameplay/Narrative/Logbook/LOG_RACE.LOG_RACE" })
+            hBox = s.host:spawnReactiveLockbox({ loc = { X = 260, Y = 0, Z = 0 } })
+        end,
+    })
+    local g1C = findNearestActor(sim.guests[1], "BP_Spawn_Resource_Grab_Multi_CoalCluster_Large_C", 200, 0, 0, 10)
+    local g2C = findNearestActor(sim.guests[2], "BP_Spawn_Resource_Grab_Multi_CoalCluster_Large_C", 200, 0, 0, 10)
+    local g1L = findNearestActor(sim.guests[1], "BP_Spawn_Resource_Grab_AudioLog_C", 240, 0, 0, 10)
+    local g2L = findNearestActor(sim.guests[2], "BP_Spawn_Resource_Grab_AudioLog_C", 240, 0, 0, 10)
+    local g1B = findNearestActor(sim.guests[1], "BP_Spawn_Resource_ReactiveLockbox_Acid_C", 260, 0, 0, 10)
+    local g2B = findNearestActor(sim.guests[2], "BP_Spawn_Resource_ReactiveLockbox_Acid_C", 260, 0, 0, 10)
+
+    -- Enable 80ms latency + 20ms jitter and trigger simultaneous grabs on both guests
+    sim:setNetwork({ latencyMs = 80, jitterMs = 20 })
+    g1C:PickUpItem(true, {})
+    g2C:PickUpItem(true, {})
+    g1Radio:ShortGrabComplete({})
+    g2Radio:ShortGrabComplete({})
+    g1L:ShortGrabComplete({})
+    g2L:ShortGrabComplete({})
+    g1B["World Actor"]:K2_DestroyActor()
+    g2B["World Actor"]:K2_DestroyActor()
+    sim:advance(3.0)
+
+    assertTrue(hCluster.NumLeftToGrab >= 0 and hCluster.NumLeftToGrab <= 2, "cluster count valid after race")
+    assertEq(g1C.NumLeftToGrab, hCluster.NumLeftToGrab, "guest1 cluster converged with host")
+    assertEq(g2C.NumLeftToGrab, hCluster.NumLeftToGrab, "guest2 cluster converged with host")
+    assertEq(hRadio.SuccessfullyGrabbed, true, "host RadioBits taken")
+    assertEq(#sim.host.inventory, 0, "host gained zero duplicate items")
+    assertEq(hLog.SuccessfullyGrabbed, true, "host AudioLog taken")
+    assertEq(hLog.open, true, "host AudioLog open")
+    assertEq(#sim.host.logbook, 1, "host LogBook recorded entry once")
+    assertEq(hBox["World Actor"]:IsValid(), false, "host Lockbox World Actor destroyed")
+    sim:assertNoErrors()
+end)
+
+-- ============================================================================
+-- Suite 9: Direct execution of unmodified PacificTogetherTest scenarios/*.lua
+-- ============================================================================
+
+local function hasFailedCheck(res, name)
+    for _, f in ipairs(res.failed) do
+        if f.name == name then return true end
+    end
+    return false
+end
+
+test("scenario guestbreak: real scenarios/guestbreak.lua passes end-to-end", function()
+    local res = mock.runScenario({
+        root = repoRoot,
+        scenario = "guestbreak",
+        maxSeconds = 200,
+        setupBeforeLoad = function(s)
+            s.host:spawnCrash("BP_Destruct_ChainFence_Large_01_C", { loc = { X = 150, Y = 50, Z = 0 }, placed = true })
+            s.guests[1]:spawnCrash("BP_Destruct_ChainFence_Large_01_C", { loc = { X = 150, Y = 50, Z = 0 }, placed = true })
+        end,
+    })
+    assertTrue(res.ok, "guestbreak scenario failed: " .. (#res.failed > 0 and (res.failed[1].name .. " " .. res.failed[1].detail) or table.concat(res.errors, "; ")))
+end)
+
+test("scenario guestbreak [MUTATION noguestbreak]: real scenario fails host_target_broken", function()
+    local res = mock.runScenario({
+        root = repoRoot,
+        scenario = "guestbreak",
+        mutate = "noguestbreak",
+        maxCheckTimeout = 10,
+        maxSeconds = 150,
+        setupBeforeLoad = function(s)
+            s.host:spawnCrash("BP_Destruct_ChainFence_Large_01_C", { loc = { X = 150, Y = 50, Z = 0 }, placed = true })
+            s.guests[1]:spawnCrash("BP_Destruct_ChainFence_Large_01_C", { loc = { X = 150, Y = 50, Z = 0 }, placed = true })
+        end,
+    })
+    assertEq(res.ok, false, "noguestbreak must cause guestbreak scenario to fail")
+    assertTrue(hasFailedCheck(res, "host_target_broken"), "host_target_broken check must fail under noguestbreak")
+end)
+
+test("scenario worldzone: real scenarios/worldzone.lua passes end-to-end", function()
+    local res = mock.runScenario({
+        root = repoRoot,
+        scenario = "worldzone",
+        maxSeconds = 200,
+    })
+    assertTrue(res.ok, "worldzone scenario failed: " .. (#res.failed > 0 and (res.failed[1].name .. " " .. res.failed[1].detail) or table.concat(res.errors, "; ")))
+end)
+
+test("scenario worldzone [MUTATION noplasma]: real scenario fails guest_generator_broken_follows_host", function()
+    local res = mock.runScenario({
+        root = repoRoot,
+        scenario = "worldzone",
+        mutate = "noplasma",
+        maxCheckTimeout = 10,
+        maxSeconds = 150,
+    })
+    assertEq(res.ok, false, "noplasma must cause worldzone scenario to fail")
+    assertTrue(hasFailedCheck(res, "guest_generator_broken_follows_host"), "guest_generator_broken_follows_host must fail under noplasma")
+end)
+
+test("scenario pickupsync: real scenarios/pickupsync.lua passes end-to-end", function()
+    local res = mock.runScenario({
+        root = repoRoot,
+        scenario = "pickupsync",
+        maxSeconds = 200,
+        setupBeforeLoad = function(s)
+            s.host:spawnRadioBits({ name = "BP_Resource_Narrative_Q01_RadioBitsGrabbable_3", loc = { X = 100, Y = 100, Z = 0 } })
+            s.guests[1]:spawnRadioBits({ name = "BP_Resource_Narrative_Q01_RadioBitsGrabbable_3", loc = { X = 100, Y = 100, Z = 0 } })
+        end,
+    })
+    assertTrue(res.ok, "pickupsync scenario failed: " .. (#res.failed > 0 and (res.failed[1].name .. " " .. res.failed[1].detail) or table.concat(res.errors, "; ")))
+end)
+
+for _, mut in ipairs({
+    { flag = "noclustersync", expectFail = "host_cluster_follows_guest" },
+    { flag = "noaudiologsync", expectFail = "host_audiolog_follows_guest" },
+    { flag = "nolockboxsync", expectFail = "host_lockbox_follows_guest" },
+    { flag = "nograbsync", expectFail = "guest_bits_follows_host" },
+}) do
+    test("scenario pickupsync [MUTATION " .. mut.flag .. "]: real scenario fails " .. mut.expectFail, function()
+        local res = mock.runScenario({
+            root = repoRoot,
+            scenario = "pickupsync",
+            mutate = mut.flag,
+            maxCheckTimeout = 10,
+            maxSeconds = 150,
+            setupBeforeLoad = function(s)
+                s.host:spawnRadioBits({ name = "BP_Resource_Narrative_Q01_RadioBitsGrabbable_3", loc = { X = 100, Y = 100, Z = 0 } })
+                s.guests[1]:spawnRadioBits({ name = "BP_Resource_Narrative_Q01_RadioBitsGrabbable_3", loc = { X = 100, Y = 100, Z = 0 } })
+            end,
+        })
+        assertEq(res.ok, false, mut.flag .. " must cause pickupsync scenario to fail")
+        assertTrue(hasFailedCheck(res, mut.expectFail), mut.expectFail .. " must fail under " .. mut.flag)
+    end)
+end
+
+-- ============================================================================
 -- Summary
 -- ============================================================================
 io.write(string.format("\n%d/%d checks passed (%d failed)\n", passed, total, failed))

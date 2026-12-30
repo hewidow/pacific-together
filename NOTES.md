@@ -2063,3 +2063,28 @@ guest healed from the minimum to 2-5 % inside the arrival grace counted as dead.
   `tools\test-item-tint-wire.lua` **10/10 PASS**; PowerShell 5.1 syntax check on `tools\test-0972.ps1` (0 errors).
 - **Scope boundary:** Proves shipping Lua state machines, hook dispatch, wire gating, anti-echo/range checks, and mutations
   in-process; does not replace live UE4 two-client tests for cooked Blueprint execution, native C++ hooks, physics/rendering, or Steam transport.
+
+### UE4SS hook fidelity upgrade & real `0.9.7.2` bugs caught (`visual.lua`)
+
+- Audited pinned UE4SS (`native/RE-UE4SS/UE4SS/src/Mod/LuaMod.cpp:4268, 7253`) and cooked Blueprint bytecode (`kdis.py`):
+  UE4SS executes Blueprint `/Game/...` `RegisterHook` callbacks via `RegisterProcessLocalScriptFunctionPostCallback` (AFTER
+  the Blueprint body runs), whereas Native `/Script/...` hooks execute Pre + optional Post.
+- Upgrading `tools/tests/ue4mock.lua` to enforce exact Blueprint Post-Hook order, strict `PTNative_Find` `UFunction`
+  ownership, real `common.lua` + `safety.lua` loading, simulated 80 ms/20 ms network latency/jitter, and an in-process
+  `PacificTogetherTest` `scenarios/*.lua` runner uncovered **2 real shipping bugs in `mod/PacificTogether/Scripts/visual.lua`**:
+  1. **Grab clusters (`PickUpItem` / `SpawnVacuumItem`) dropped under real Post-Hook order:** `onClusterUse` read
+     `before = a.NumLeftToGrab` after the Blueprint had already decremented it, so when `clusterLast[addr]` was `nil`
+     it saw `after >= prev` and skipped sending `g.vis.cluster`; `applyState` also skipped seeding `clusterLast[addr]` when
+     `want >= cur`. Fixed by seeding `clusterLast` in `state()` / `applyState()` and handling Post-Hook `PickUpItem`
+     (`out.Success` param) + `SpawnVacuumItem` directly.
+  2. **Audio-log full-inventory interaction destroyed the party's item:** `BP_Spawn_Resource_Grab_AudioLog` sets `open = true`
+     on interact even when `ShortGrabComplete` fails due to full inventory (`SuccessfullyGrabbed == false`). Checking
+     `op or gr` in `state()` / `onAudioLogUse` prematurely sent `op=1` / `g.vis.audiolog`, destroying `GrabbableMesh` on the
+     other side. Fixed to require `SuccessfullyGrabbed == true`, and tightened `pickupsync.lua`'s `host_audiolog_follows_guest`
+     check to require both `SuccessfullyGrabbed == true and open == true`.
+- **Checks that ran:** `powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-0972.ps1` **45/45 PASS** (including
+  unseeded post-hook cluster pick, full-inventory cluster/audiolog rejection + retry, `Long Grab Complete`, real `common.lua`
+  `PTNative_Find` & `safety.lua` `SaveGame` slot `-1`, 80 ms latency dual-guest concurrency race, and end-to-end execution of
+  real `scenarios/guestbreak.lua`, `scenarios/worldzone.lua`, and `scenarios/pickupsync.lua` plus all 6 mutation failures);
+  `tools\test-item-tint-wire.lua` **10/10 PASS**; `git diff --check` clean. Live two-client UE4 runs remain unexecuted on this
+  PC (no `C:\PacificTogetherTest`, no `local/fixtures`, Steam not running).

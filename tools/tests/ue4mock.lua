@@ -1,7 +1,10 @@
 -- Reusable in-process multi-peer (Host + N Guests) UE4/UE4SS mock runtime for zero-game Lua closed-loop tests.
--- Loads unmodified shipping scripts from mod/PacificTogether/Scripts/ (including real net.lua, foliage.lua, loot.lua,
--- visual.lua, guestact.lua, replica.lua, itemmotion.lua) with deterministic virtual time, Pre-Hook dispatch, and
--- Blueprint-faithful mock actors derived from the game's cooked UE 4.27 Blueprints.
+-- Loads unmodified shipping scripts from mod/PacificTogether/Scripts/ (including real common.lua, safety.lua, net.lua,
+-- foliage.lua, visual.lua, loot.lua, guestact.lua, replica.lua, itemmotion.lua) with:
+--   * UE4SS-faithful hook semantics (LuaMod.cpp:7253): Native /Script/ pre+post hooks vs Blueprint /Game/ post-hooks
+--   * Strict UFunction path registry enforced via PTNative_Find (matching common.lua:129)
+--   * Deterministic virtual clock, CancelDelayedAction, map-change hooks, and optional network latency/jitter simulation
+--   * Blueprint-faithful actor factories and an in-process PacificTogetherTest scenarios/*.lua runner
 local M = {}
 
 local FLAGS = { PendingKill = 1, AsyncLoading = 2, Unreachable = 4 }
@@ -36,12 +39,13 @@ local function makeInvalidObject()
         GetAddress = function() return 0 end,
         GetFName = function() return makeFName("None") end,
         GetFullName = function() return "None" end,
+        GetOuter = function() return makeInvalidObject() end,
         IsA = function() return false end,
     }
 end
 
 local function buildClassRegistry(nextAddr)
-    local byName, byPath = {}, {}
+    local byName, byPath, funcs = {}, {}, {}
     local function def(name, path, superName)
         local addr = nextAddr()
         local c = {
@@ -72,9 +76,33 @@ local function buildClassRegistry(nextAddr)
         return c
     end
 
+    local function defFunc(className, funcName, native)
+        local cls = assert(byName[className], "unknown class for func: " .. tostring(className))
+        local fullPath = cls.path .. ":" .. funcName
+        local fnObj = {
+            _isFunction = true,
+            _addr = nextAddr(),
+            class = cls,
+            name = funcName,
+            path = fullPath,
+            native = native == true,
+            IsValid = function() return true end,
+            HasAnyInternalFlags = function() return false end,
+            GetAddress = function(self) return self._addr end,
+            GetFName = function(self) return makeFName(self.name) end,
+            GetFullName = function(self) return "Function " .. self.path end,
+        }
+        funcs[fullPath] = fnObj
+        return fnObj
+    end
+
     def("Object", "/Script/CoreUObject.Object", nil)
     def("Actor", "/Script/Engine.Actor", "Object")
+    def("GameplayStatics", "/Script/Engine.GameplayStatics", "Object")
     def("PlayerController", "/Script/Engine.PlayerController", "Actor")
+    def("BaseSaveGameManager", "/Script/PenDriverPro.BaseSaveGameManager", "Object")
+    def("InventorySystem", "/Script/PenDriverInventory.InventorySystem", "Object")
+    def("ItemContainer", "/Script/PenDriverInventory.ItemContainer", "Object")
     def("BaseCharacter", "/Script/PenDriverPro.BaseCharacter", "Actor")
     def("PDP_MainCharacter_C", "/Game/Gameplay/Player/PDP_MainCharacter.PDP_MainCharacter_C", "BaseCharacter")
     def("StaticMeshActor", "/Script/Engine.StaticMeshActor", "Actor")
@@ -115,15 +143,39 @@ local function buildClassRegistry(nextAddr)
     def("BP_WorldItem_ReactiveLockbox_Base_C", "/Game/Gameplay/Inventory/Items/Resources/ReactiveLockbox/BP_WorldItem_ReactiveLockbox_Base.BP_WorldItem_ReactiveLockbox_Base_C", "BP_WorldItem_C")
     def("BP_WorldItem_Resource_GasPumpHandle_C", "/Game/Gameplay/Resources/GasPump/BP_WorldItem_Resource_GasPumpHandle.BP_WorldItem_Resource_GasPumpHandle_C", "BP_WorldItem_C")
 
-    -- GrabBase: RadioBits, Grab_Multi clusters, AudioLog
+    -- GrabBase: RadioBits, Grab_Multi clusters, AudioLog, ARC Anchors
     def("BP_Spawn_Resource_GrabBase_C", "/Game/Gameplay/Resources/BP_Spawn_Resource_GrabBase.BP_Spawn_Resource_GrabBase_C", "Actor")
     def("BP_Resource_Narrative_Q01_RadioBitsGrabbable_C", "/Game/Gameplay/Inventory/Items/Narrative/RadioStation/BP_Resource_Narrative_Q01_RadioBitsGrabbable.BP_Resource_Narrative_Q01_RadioBitsGrabbable_C", "BP_Spawn_Resource_GrabBase_C")
     def("BP_Spawn_Resource_Grab_Multi_Base_C", "/Game/Gameplay/Resources/BP_Spawn_Resource_Grab_Multi_Base.BP_Spawn_Resource_Grab_Multi_Base_C", "BP_Spawn_Resource_GrabBase_C")
     def("BP_Spawn_Resource_Grab_Multi_CoalCluster_Large_C", "/Game/Gameplay/Resources/BurnedStump/BP_Spawn_Resource_Grab_Multi_CoalCluster_Large.BP_Spawn_Resource_Grab_Multi_CoalCluster_Large_C", "BP_Spawn_Resource_Grab_Multi_Base_C")
     def("BP_Spawn_Resource_Grab_Multi_MacrophageCluster_GenericBlob_01_C", "/Game/Gameplay/Resources/SalamanderNest/BP_Spawn_Resource_Grab_Multi_MacrophageCluster_GenericBlob_01.BP_Spawn_Resource_Grab_Multi_MacrophageCluster_GenericBlob_01_C", "BP_Spawn_Resource_Grab_Multi_Base_C")
     def("BP_Spawn_Resource_Grab_AudioLog_C", "/Game/Gameplay/Inventory/Items/Narrative/Collectible/BP_Spawn_Resource_Grab_AudioLog.BP_Spawn_Resource_Grab_AudioLog_C", "BP_Spawn_Resource_GrabBase_C")
+    def("BP_Spawn_Anchor_Base_01_C", "/Game/Gameplay/Resources/AnchorBase/BP_Spawn_Anchor_Base_01.BP_Spawn_Anchor_Base_01_C", "BP_Spawn_Resource_GrabBase_C")
+    def("BP_Spawn_Anchor_Stable_S_C", "/Game/Gameplay/Resources/AnchorBase/BP_Spawn_Anchor_Stable_S.BP_Spawn_Anchor_Stable_S_C", "BP_Spawn_Anchor_Base_01_C")
 
-    return { byName = byName, byPath = byPath, def = def }
+    -- Native /Script/ UFunctions (UE4SS Pre + optional Post hooks)
+    defFunc("InventorySystem", "SpawnItemActor", true)
+    defFunc("InventorySystem", "SpawnItemInstanceActor", true)
+    defFunc("ItemContainer", "HandleSlotItemAdded", true)
+    defFunc("ItemContainer", "HandleSlotItemRemoved", true)
+    defFunc("BaseSaveGameManager", "SaveGame", true)
+    defFunc("BaseSaveGameManager", "WriteGameplaySettingsToSlot", true)
+    defFunc("BaseSaveGameManager", "DeleteGame", true)
+    defFunc("BaseSaveGameManager", "Rinse", true)
+    defFunc("GameplayStatics", "SetGlobalTimeDilation", true)
+
+    -- Blueprint /Game/ UFunctions (UE4SS ProcessLocalScriptFunctionPostCallback — exact UFunction owners from cooked .uassets)
+    defFunc("BP_Crash_Base_C", "PostBreakLogic", false)
+    defFunc("BP_Spawn_Resource_GrabBase_C", "ShortGrabComplete", false)
+    defFunc("BP_Spawn_Resource_GrabBase_C", "Long Grab Complete", false)
+    defFunc("BP_Resource_Narrative_Q01_RadioBitsGrabbable_C", "ShortGrabComplete", false)
+    defFunc("BP_Resource_Narrative_Q01_RadioBitsGrabbable_C", "Long Grab Complete", false)
+    defFunc("BP_Spawn_Resource_Grab_Multi_Base_C", "PickUpItem", false)
+    defFunc("BP_Spawn_Resource_Grab_Multi_Base_C", "SpawnVacuumItem", false)
+    defFunc("BP_Spawn_Resource_Grab_AudioLog_C", "BndEvt__Highlight_K2Node_ComponentBoundEvent_0_OnHighlightInteract__DelegateSignature", false)
+    defFunc("BP_Spawn_Anchor_Base_01_C", "Long Grab Complete", false)
+
+    return { byName = byName, byPath = byPath, funcs = funcs, def = def, defFunc = defFunc }
 end
 
 local function makeAsset(addr, kind, path)
@@ -144,11 +196,13 @@ function M.newSession(opts)
     opts = opts or {}
     local root = assert(opts.root, "opts.root required"):gsub("\\", "/")
     local scriptsDir = root .. "/mod/PacificTogether/Scripts/"
+    local testScriptsDir = root .. "/test/PacificTogetherTest/Scripts/"
     local numGuests = opts.guests or 1
     local mapName = opts.map or "Rural_Forest_Radio_Scylla_02"
     local mutate = opts.mutate or ""
 
     local sim = {
+        root = root,
         time = 10.0,
         mutate = mutate,
         mapName = mapName,
@@ -158,6 +212,10 @@ function M.newSession(opts)
         host = nil,
         errors = {},
         wireLog = {},
+        netConfig = { latencyMs = 0, jitterMs = 0 },
+        inFlight = {},
+        lastDeliverAt = {},
+        jitterSeq = 0,
     }
     local function nextAddr()
         sim.nextAddrId = sim.nextAddrId + 1
@@ -167,6 +225,52 @@ function M.newSession(opts)
     local classes = buildClassRegistry(nextAddr)
     sim.classes = classes
 
+    function sim:setNetwork(cfg)
+        cfg = cfg or {}
+        self.netConfig = {
+            latencyMs = cfg.latencyMs or 0,
+            jitterMs = cfg.jitterMs or 0,
+        }
+    end
+
+    local function enqueuePacket(fromId, toPeer, kind, data, fromPcAddr)
+        local lat, jit = sim.netConfig.latencyMs or 0, sim.netConfig.jitterMs or 0
+        if lat <= 0 and jit <= 0 then
+            sim.wireLog[#sim.wireLog + 1] = { from = fromId, to = toPeer.id, kind = kind, data = data }
+            toPeer.inbox[#toPeer.inbox + 1] = { kind = kind, data = data, from = fromPcAddr }
+            return
+        end
+        sim.jitterSeq = sim.jitterSeq + 1
+        -- Deterministic symmetric pseudo-jitter in [-jit, +jit] while preserving FIFO per link
+        local frac = ((sim.jitterSeq * 37) % 101) / 50.0 - 1.0
+        local delay = math.max(0, (lat + frac * jit) / 1000.0)
+        local link = fromId .. "->" .. toPeer.id
+        local deliverAt = math.max(sim.time + delay, sim.lastDeliverAt[link] or 0)
+        sim.lastDeliverAt[link] = deliverAt
+        sim.inFlight[#sim.inFlight + 1] = {
+            deliverAt = deliverAt,
+            fromId = fromId,
+            toPeer = toPeer,
+            kind = kind,
+            data = data,
+            fromPcAddr = fromPcAddr,
+        }
+    end
+
+    local function flushInFlight()
+        local i = 1
+        while i <= #sim.inFlight do
+            local pkt = sim.inFlight[i]
+            if pkt.deliverAt <= sim.time + 1e-9 then
+                table.remove(sim.inFlight, i)
+                sim.wireLog[#sim.wireLog + 1] = { from = pkt.fromId, to = pkt.toPeer.id, kind = pkt.kind, data = pkt.data }
+                pkt.toPeer.inbox[#pkt.toPeer.inbox + 1] = { kind = pkt.kind, data = pkt.data, from = pkt.fromPcAddr }
+            else
+                i = i + 1
+            end
+        end
+    end
+
     local function createPeer(role, id)
         local peer = {
             role = role, -- "host" | "guest"
@@ -175,8 +279,9 @@ function M.newSession(opts)
             active = true,
             worldGen = 1,
             objects = {},      -- all live UObjects / Actors / Components
-            hooks = {},        -- "classPath:method" -> { fn, ... }
-            loops = {},        -- { interval, nextAt, fn }
+            byAddr = {},       -- addr -> object
+            hooks = {},        -- "classPath:method" -> { { pre = fn, post = fn }, ... }
+            loops = {},        -- { interval, nextAt, fn, cancelled }
             timers = {},       -- { at, gen, fn }
             preMapHooks = {},
             postMapHooks = {},
@@ -189,22 +294,35 @@ function M.newSession(opts)
             assets = {},       -- path -> mock asset object
             objSeq = 0,
             modules = {},
-            netPeerPc = nil,   -- for guests: their PC address on the host; for host: map addr -> guest peer
+            netPeerPc = nil,
             guestByPcAddr = {},
+            saveGuard = false,
         }
 
-        -- World + PersistentLevel
+        -- World + PersistentLevel + NetDriver (used by real safety.lua & PacificTogetherTest)
         local world = { _addr = nextAddr(), _name = "/Game/Maps/" .. mapName .. "." .. mapName }
         world.PersistentLevel = {
             OwningWorld = world,
             IsValid = function() return true end,
             HasAnyInternalFlags = function() return false end,
         }
+        world.NetDriver = {
+            _addr = nextAddr(),
+            ServerConnection = role == "host" and makeInvalidObject() or {
+                IsValid = function() return true end,
+                HasAnyInternalFlags = function() return false end,
+            },
+            ClientConnections = {},
+            IsValid = function() return true end,
+            HasAnyInternalFlags = function() return false end,
+            GetFName = function() return makeFName("IpNetDriver_0") end,
+        }
         function world:IsValid() return true end
         function world:HasAnyInternalFlags() return false end
         function world:GetFullName() return "World " .. self._name end
         function world:GetAddress() return self._addr end
         peer.world = world
+        peer.byAddr[world._addr] = world
 
         function peer:asset(kind, path)
             if not self.assets[path] then
@@ -220,32 +338,69 @@ function M.newSession(opts)
 
         function peer:registerObject(o)
             self.objects[#self.objects + 1] = o
+            self.byAddr[o._addr] = o
             return o
         end
 
-        function peer:invokeHooks(obj, methodName, ...)
-            local cls = obj.GetClass and obj:GetClass() or nil
-            local args = { ... }
+        local function makeRefs(args)
             local refs = {}
             for i = 1, #args do
-                local v = args[i]
-                refs[i] = { get = function() return v end, set = function(_, nv) v = nv end }
+                local idx = i
+                refs[idx] = {
+                    get = function() return args[idx] end,
+                    set = function(_, nv) args[idx] = nv end,
+                }
             end
+            return refs
+        end
+
+        -- Exact UE4SS Blueprint post-hook dispatch (LuaMod.cpp:6338, 7253): matches exact UFunction path only,
+        -- runs AFTER the Blueprint body has executed.
+        function peer:invokeBpPostHook(funcPath, obj, ...)
+            local list = self.hooks[funcPath]
+            if not list then return end
+            local args = { ... }
+            local refs = makeRefs(args)
             local selfRef = { get = function() return obj end }
-            while cls and cls.IsValid and cls:IsValid() do
-                local key = cls.path .. ":" .. methodName
-                local list = self.hooks[key]
-                if list then
-                    for _, fn in ipairs(list) do
-                        local ok, err = pcall(fn, selfRef, table.unpack(refs))
+            for _, entry in ipairs(list) do
+                if entry.pre then
+                    local ok, err = pcall(entry.pre, selfRef, table.unpack(refs, 1, #args))
+                    if not ok then
+                        sim.errors[#sim.errors + 1] = string.format("[%s] bp hook %s error: %s", self.id, funcPath, tostring(err))
+                    end
+                end
+            end
+        end
+
+        -- Native C++ /Script/ pre+post hook dispatch (LuaMod.cpp:4255): pre runs BEFORE body and can mutate params via :set().
+        function peer:callNative(funcPath, obj, bodyFn, ...)
+            local list = self.hooks[funcPath]
+            local args = { ... }
+            local nArgs = select("#", ...)
+            local refs = makeRefs(args)
+            local selfRef = { get = function() return obj end }
+            if list then
+                for _, entry in ipairs(list) do
+                    if entry.pre then
+                        local ok, err = pcall(entry.pre, selfRef, table.unpack(refs, 1, nArgs))
                         if not ok then
-                            local msg = string.format("[%s] hook %s error: %s", self.id, key, tostring(err))
-                            sim.errors[#sim.errors + 1] = msg
+                            sim.errors[#sim.errors + 1] = string.format("[%s] native pre-hook %s error: %s", self.id, funcPath, tostring(err))
                         end
                     end
                 end
-                cls = cls.super
             end
+            local res = bodyFn and bodyFn(obj, table.unpack(args, 1, nArgs)) or nil
+            if list then
+                for _, entry in ipairs(list) do
+                    if entry.post then
+                        local ok, err = pcall(entry.post, selfRef, table.unpack(refs, 1, nArgs))
+                        if not ok then
+                            sim.errors[#sim.errors + 1] = string.format("[%s] native post-hook %s error: %s", self.id, funcPath, tostring(err))
+                        end
+                    end
+                end
+            end
+            return res, table.unpack(args, 1, nArgs)
         end
 
         function peer:makeBase(className, opts2)
@@ -267,6 +422,7 @@ function M.newSession(opts)
                 _scale = copyVec(opts2.scale or { X = 1, Y = 1, Z = 1 }),
                 _components = {},
                 _attachParent = nil,
+                _outer = opts2.outer,
                 _onDestroyed = {},
                 Role = opts2.role or (self.role == "host" and 3 or 1),
             }
@@ -278,6 +434,7 @@ function M.newSession(opts)
             function o:IsA(target) return self._class:IsChildOf(target) end
             function o:GetFName() return makeFName(self._name) end
             function o:GetFullName() return self._fullName end
+            function o:GetOuter() return self._outer or self._peer.world.PersistentLevel end
             function o:GetWorld() return self._peer.world end
             function o:K2_GetActorLocation() return copyVec(self._loc) end
             function o:K2_GetActorRotation() return copyRot(self._rot) end
@@ -285,6 +442,7 @@ function M.newSession(opts)
             function o:SetActorScale3D(s) self._scale = copyVec(s) end
             function o:K2_SetActorLocation(p) self._loc = copyVec(p); return true end
             function o:K2_SetActorLocationAndRotation(p, r) self._loc = copyVec(p); self._rot = copyRot(r); return true end
+            function o:K2_TeleportTo(p, r) self._loc = copyVec(p); if r then self._rot = copyRot(r) end; return true end
             function o:GetAttachParentActor() return self._attachParent or makeInvalidObject() end
             function o:K2_AttachToActor(parent) self._attachParent = parent; return true end
             function o:K2_DestroyActor()
@@ -303,6 +461,7 @@ function M.newSession(opts)
                 return res
             end
             function o:addComponent(c)
+                c._outer = self
                 self._components[#self._components + 1] = c
                 return c
             end
@@ -383,17 +542,33 @@ function M.newSession(opts)
         peer.carMgr = peer:makeBase("BP_CarManager_C", { name = "BP_CarManager_0" })
         peer.invMgr = peer:makeBase("BP_InventoryManager_C", { name = "BP_InventoryManager_0" })
         peer.invMgr.Inventories_Garage = { ForEach = function() end }
+        peer.saveMgr = peer:makeBase("BaseSaveGameManager", { name = "BaseSaveGameManager_0" })
 
         -- Local pawn & controller
         peer.pawn = peer:makeBase("PDP_MainCharacter_C", { name = "PDP_MainCharacter_" .. id, loc = { X = 0, Y = 0, Z = 0 } })
         peer.localPC = peer:makeBase("PlayerController", { name = "PlayerController_" .. id })
         peer.localPC._isLocal = true
         peer.localPC.Pawn = peer.pawn
-        peer.localPC.PlayerState = { PlayerId = role == "host" and 1 or (10 + #sim.guests), IsValid = function() return true end }
+        peer.localPC.PlayerState = {
+            PlayerId = role == "host" and 1 or (10 + #sim.guests),
+            IsValid = function() return true end,
+            GetPlayerName = function() return makeFName(id) end,
+        }
         peer.localPC.bShowMouseCursor = false
         function peer.localPC:IsLocalController() return self._isLocal end
+        function peer.localPC:IsInputKeyDown() return false end
 
-        -- ---- Blueprint-faithful Actor Factories ----
+        -- ---- Blueprint-faithful Actor Factories (UE4SS Blueprint Post-Hook order) ----
+
+        local CRASH_POSTBREAK = "/Game/Gameplay/Destruction/Base/BP_Crash_Base.BP_Crash_Base_C:PostBreakLogic"
+        local GRAB_SHORT = "/Game/Gameplay/Resources/BP_Spawn_Resource_GrabBase.BP_Spawn_Resource_GrabBase_C:ShortGrabComplete"
+        local GRAB_LONG = "/Game/Gameplay/Resources/BP_Spawn_Resource_GrabBase.BP_Spawn_Resource_GrabBase_C:Long Grab Complete"
+        local BITS_SHORT = "/Game/Gameplay/Inventory/Items/Narrative/RadioStation/BP_Resource_Narrative_Q01_RadioBitsGrabbable.BP_Resource_Narrative_Q01_RadioBitsGrabbable_C:ShortGrabComplete"
+        local BITS_LONG = "/Game/Gameplay/Inventory/Items/Narrative/RadioStation/BP_Resource_Narrative_Q01_RadioBitsGrabbable.BP_Resource_Narrative_Q01_RadioBitsGrabbable_C:Long Grab Complete"
+        local CLUSTER_PICK = "/Game/Gameplay/Resources/BP_Spawn_Resource_Grab_Multi_Base.BP_Spawn_Resource_Grab_Multi_Base_C:PickUpItem"
+        local CLUSTER_VAC = "/Game/Gameplay/Resources/BP_Spawn_Resource_Grab_Multi_Base.BP_Spawn_Resource_Grab_Multi_Base_C:SpawnVacuumItem"
+        local AUDIOLOG_INTERACT = "/Game/Gameplay/Inventory/Items/Narrative/Collectible/BP_Spawn_Resource_Grab_AudioLog.BP_Spawn_Resource_Grab_AudioLog_C:BndEvt__Highlight_K2Node_ComponentBoundEvent_0_OnHighlightInteract__DelegateSignature"
+        local ANCHOR_LONG = "/Game/Gameplay/Resources/AnchorBase/BP_Spawn_Anchor_Base_01.BP_Spawn_Anchor_Base_01_C:Long Grab Complete"
 
         -- Destructible / Foliage crash actor
         function peer:spawnCrash(className, o2)
@@ -409,7 +584,8 @@ function M.newSession(opts)
                 InstanceTransform_11_06A4F5C7447701E17A7210BD5DE540B7 = { Translation = copyVec(o2.loc) },
             }
             function a:PostBreakLogic()
-                self._peer:invokeHooks(self, "PostBreakLogic")
+                -- Blueprint body runs first (IsBroken already true), then UE4SS Blueprint Post-Hook fires
+                self._peer:invokeBpPostHook(CRASH_POSTBREAK, self)
             end
             function a:ComplexBreak()
                 self.breakCalls = self.breakCalls + 1
@@ -472,10 +648,15 @@ function M.newSession(opts)
                 self.Highlight:SetActive(false, false)
                 self.Broken = true
             end
+            a["BndEvt__BP_ItemHarvestableComponent_K2Node_ComponentBoundEvent_0_OnHarvested__DelegateSignature"] = function(self)
+                self:harvest()
+            end
             return a
         end
 
         -- Broadcast Transmitter (BP_Resource_Narrative_Q01_RadioBitsGrabbable_C)
+        -- Cooked bytecode order: overrides ShortGrabComplete / Long Grab Complete, calls Super::GrabBase first,
+        -- then ScanObject(ItemToGrab) and stops ambient AkComponent.
         function peer:spawnRadioBits(o2)
             o2 = o2 or {}
             local a = self:makeBase("BP_Resource_Narrative_Q01_RadioBitsGrabbable_C", {
@@ -493,34 +674,40 @@ function M.newSession(opts)
             a.Highlight = a:addComponent(self:makePrimitiveComp("HighlightComponent", { active = not a.SuccessfullyGrabbed }))
             a.BP_AkComponent_Ambient = a:addComponent(self:makePrimitiveComp("AkComponent"))
             function a:ShortGrabComplete(out)
-                self._peer:invokeHooks(self, "ShortGrabComplete", out or {})
+                local success = false
                 if not self.inventoryFull and not self.SuccessfullyGrabbed then
                     self._peer.inventory[#self._peer.inventory + 1] = "IA_Narrative_Q01_RadioBits"
                     self.GrabbableMesh:K2_DestroyComponent(self)
                     self.Highlight:SetActive(false, false)
                     self.SuccessfullyGrabbed = true
-                    if out then out.Success = true end
-                elseif out then
-                    out.Success = false
+                    success = true
                 end
+                if out then out.Success = success end
+                -- Super::GrabBase:ShortGrabComplete post-hook fires right after Super finishes
+                self._peer:invokeBpPostHook(GRAB_SHORT, self, success)
                 self._peer.progMgr:ScanObject(self.ItemToGrab)
                 self.BP_AkComponent_Ambient:Stop()
+                -- Child override post-hook fires after RadioBitsGrabbable:ShortGrabComplete finishes
+                self._peer:invokeBpPostHook(BITS_SHORT, self, success)
             end
             a["Long Grab Complete"] = function(self)
-                self._peer:invokeHooks(self, "Long Grab Complete")
                 if not self.inventoryFull and not self.SuccessfullyGrabbed then
                     self._peer.inventory[#self._peer.inventory + 1] = "IA_Narrative_Q01_RadioBits"
                     self.GrabbableMesh:K2_DestroyComponent(self)
                     self.Highlight:SetActive(false, false)
                     self.SuccessfullyGrabbed = true
                 end
+                self._peer:invokeBpPostHook(GRAB_LONG, self)
                 self._peer.progMgr:ScanObject(self.ItemToGrab)
                 self.BP_AkComponent_Ambient:Stop()
+                self._peer:invokeBpPostHook(BITS_LONG, self)
             end
             return a
         end
 
         -- Grab Cluster (BP_Spawn_Resource_Grab_Multi_*)
+        -- Cooked bytecode: PickUpItem(ToHand, out.Success) & SpawnVacuumItem decrement NumLeftToGrab synchronously
+        -- BEFORE UE4SS ProcessLocalScriptFunctionPostCallback fires.
         function peer:spawnGrabCluster(className, o2)
             o2 = o2 or {}
             local clsName = className or "BP_Spawn_Resource_Grab_Multi_CoalCluster_Large_C"
@@ -559,33 +746,38 @@ function M.newSession(opts)
                 end
             end
             function a:PickUpItem(toHand, out)
-                self._peer:invokeHooks(self, "PickUpItem", toHand, out or {})
-                if self.inventoryFull or self.NumLeftToGrab <= 0 then
-                    if out then out.Success = false end
-                    return
+                local success = false
+                if not self.inventoryFull and self.NumLeftToGrab > 0 then
+                    self._peer.inventory[#self._peer.inventory + 1] = "ClusterItem"
+                    self.NumLeftToGrab = self.NumLeftToGrab - 1
+                    self:HideNextClusterMesh({})
+                    finishDeplete(self)
+                    success = true
                 end
-                self._peer.inventory[#self._peer.inventory + 1] = "ClusterItem"
-                self.NumLeftToGrab = self.NumLeftToGrab - 1
-                self:HideNextClusterMesh({})
-                finishDeplete(self)
-                if out then out.Success = true end
+                if out then out.Success = success end
+                -- UE4SS Blueprint Post-Hook fires AFTER PickUpItem body, passing (self, toHand, out.Success)
+                self._peer:invokeBpPostHook(CLUSTER_PICK, self, toHand == true, success)
             end
             function a:SpawnVacuumItem(suckDir, strength)
-                self._peer:invokeHooks(self, "SpawnVacuumItem", suckDir, strength)
-                if self.NumLeftToGrab <= 0 then return end
-                self.NumLeftToGrab = self.NumLeftToGrab - 1
-                self:HideNextClusterMesh({})
-                finishDeplete(self)
+                if self.NumLeftToGrab > 0 then
+                    self.NumLeftToGrab = self.NumLeftToGrab - 1
+                    self:HideNextClusterMesh({})
+                    finishDeplete(self)
+                end
+                self._peer:invokeBpPostHook(CLUSTER_VAC, self, suckDir, strength)
             end
             return a
         end
 
         -- Collectible AudioLog Box (BP_Spawn_Resource_Grab_AudioLog_C)
+        -- Cooked bytecode: Highlight interact opens the lid (open=true) and runs inherited GrabBase:ShortGrabComplete;
+        -- when inventoryFull=true, open becomes true while SuccessfullyGrabbed stays false and GrabbableMesh stays intact.
         function peer:spawnAudioLog(o2)
             o2 = o2 or {}
             local a = self:makeBase("BP_Spawn_Resource_Grab_AudioLog_C", o2)
             a.open = o2.open == true
             a.SuccessfullyGrabbed = o2.grabbed == true
+            a.inventoryFull = o2.inventoryFull == true
             a.openLoadCalls = 0
             a.GrabbableMesh = a:addComponent(self:makePrimitiveComp("StaticMeshComponent", {
                 meshPath = "/Game/Env/Props/SM_AudioLog.SM_AudioLog",
@@ -598,20 +790,58 @@ function M.newSession(opts)
                 self.open = true
             end
             a["BndEvt__Highlight_K2Node_ComponentBoundEvent_0_OnHighlightInteract__DelegateSignature"] = function(self, comp, data)
-                self._peer:invokeHooks(self, "BndEvt__Highlight_K2Node_ComponentBoundEvent_0_OnHighlightInteract__DelegateSignature", comp, data)
                 self.open = true
+                self._peer:invokeBpPostHook(AUDIOLOG_INTERACT, self, comp, data)
                 self:ShortGrabComplete({})
             end
             function a:ShortGrabComplete(out)
-                self._peer:invokeHooks(self, "ShortGrabComplete", out or {})
-                if not self.SuccessfullyGrabbed then
+                local success = false
+                if not self.inventoryFull and not self.SuccessfullyGrabbed then
+                    self._peer.inventory[#self._peer.inventory + 1] = "AudioLogItem"
+                    self.GrabbableMesh:K2_DestroyComponent(self)
+                    self.Highlight:SetActive(false, false)
+                    self.SuccessfullyGrabbed = true
+                    self._peer.progMgr.LogBook:AddEntry(self.LogbookData)
+                    success = true
+                end
+                if out then out.Success = success end
+                self._peer:invokeBpPostHook(GRAB_SHORT, self, success)
+            end
+            a["Long Grab Complete"] = function(self)
+                if not self.inventoryFull and not self.SuccessfullyGrabbed then
                     self._peer.inventory[#self._peer.inventory + 1] = "AudioLogItem"
                     self.GrabbableMesh:K2_DestroyComponent(self)
                     self.Highlight:SetActive(false, false)
                     self.SuccessfullyGrabbed = true
                     self._peer.progMgr.LogBook:AddEntry(self.LogbookData)
                 end
-                if out then out.Success = true end
+                self._peer:invokeBpPostHook(GRAB_LONG, self)
+            end
+            return a
+        end
+
+        -- ARC Anchor Structure (BP_Spawn_Anchor_Base_01_C / BP_Spawn_Anchor_Stable_S_C)
+        function peer:spawnAnchor(className, o2)
+            o2 = o2 or {}
+            local clsName = className or "BP_Spawn_Anchor_Stable_S_C"
+            local a = self:makeBase(clsName, o2)
+            a.SuccessfullyGrabbed = o2.grabbed == true
+            a.GrabbableMesh = a:addComponent(self:makePrimitiveComp("StaticMeshComponent", {
+                meshPath = "/Game/Env/Props/SM_Anchor.SM_Anchor",
+                visible = not a.SuccessfullyGrabbed,
+            }))
+            a.Highlight = a:addComponent(self:makePrimitiveComp("HighlightComponent", { active = not a.SuccessfullyGrabbed }))
+            function a:PlayPrySound() end
+            function a:AddAnchorPulledTag() end
+            function a:AnchorTaken() end
+            function a:removeAnchorGoo() end
+            a["Long Grab Complete"] = function(self)
+                if not self.SuccessfullyGrabbed then
+                    self.GrabbableMesh:K2_DestroyComponent(self)
+                    self.Highlight:SetActive(false, false)
+                    self.SuccessfullyGrabbed = true
+                end
+                self._peer:invokeBpPostHook(ANCHOR_LONG, self)
             end
             return a
         end
@@ -645,7 +875,7 @@ function M.newSession(opts)
             return a
         end
 
-        -- SpawnActor on world (used by visual.lua) and BeginDeferredActorSpawnFromClass (used by loot.lua)
+        -- SpawnActor on world (used by visual.lua) and BeginDeferredActorSpawnFromClass (used by loot.lua / scenarios)
         local function spawnByClass(cls, loc, rot)
             local cn = cls.name
             if cn == "BP_Spawn_Resource_Plasma_PlasmaGenerator_C" then
@@ -656,6 +886,8 @@ function M.newSession(opts)
                 return peer:spawnGrabCluster(cn, { loc = loc, rot = rot, count = peer.nextClusterCount or 3 })
             elseif cn == "BP_Spawn_Resource_Grab_AudioLog_C" then
                 return peer:spawnAudioLog({ loc = loc, rot = rot })
+            elseif cn:find("^BP_Spawn_Anchor_") then
+                return peer:spawnAnchor(cn, { loc = loc, rot = rot })
             elseif cn:find("^BP_Destruct_") or cn:find("^BP_Crash_") then
                 return peer:spawnCrash(cn, { loc = loc, rot = rot })
             end
@@ -666,62 +898,37 @@ function M.newSession(opts)
         end
 
         local gameplayStatics = {
+            IsValid = function() return true end,
+            HasAnyInternalFlags = function() return false end,
             GetCurrentLevelName = function() return makeFName(sim.mapName) end,
             BeginDeferredActorSpawnFromClass = function(_, _, cls, xf)
                 return spawnByClass(cls, xf and xf.Translation or { X = 0, Y = 0, Z = 0 })
             end,
             FinishSpawningActor = function(_, a) return a end,
         }
+        local kismetMath = {
+            IsValid = function() return true end,
+            HasAnyInternalFlags = function() return false end,
+            RLerp = function(_, a, b) return b end,
+        }
+        local kismetSystem = {
+            IsValid = function() return true end,
+            HasAnyInternalFlags = function() return false end,
+            IsStandalone = function() return false end,
+            IsServer = function() return peer.role == "host" end,
+            ExecuteConsoleCommand = function() end,
+        }
 
-        -- ---- Per-peer UE4SS Sandbox Environment ----
+        -- ---- Per-peer UE4SS Sandbox Environment (loads real unmodified common.lua & safety.lua) ----
         local loaded = {}
         local env
-
-        local function logFn(fmt, ...)
-            local msg = string.format(fmt, ...)
-            peer.logs[#peer.logs + 1] = msg
-            if msg:find("^PT|error ") then
-                sim.errors[#sim.errors + 1] = string.format("[%s] %s", peer.id, msg)
-            end
-        end
-
-        local commonMock = {
-            MOD_VERSION = "0.9.7.2",
-            PROTOCOL_VERSION = 10,
-            log = logFn,
-            crumb = function() end,
-            netMode = function() return peer.mode end,
-            identity = function(o)
-                if not (o and o:IsValid()) or o:HasAnyInternalFlags(FLAGS.PendingKill) then return nil end
-                return tostring(o:GetAddress()) .. ":" .. tostring(o._name or "")
-            end,
-            lease = function(o)
-                if not (o and o:IsValid()) or o:HasAnyInternalFlags(FLAGS.PendingKill) then return nil end
-                return { object = o, key = tostring(o:GetAddress()) .. ":" .. tostring(o._name or ""), world = peer.worldGen }
-            end,
-            resolve = function(l)
-                if not l or l.world ~= peer.worldGen then return nil end
-                local o = l.object
-                if o and o:IsValid() and not o:HasAnyInternalFlags(FLAGS.PendingKill) then return o end
-                return nil
-            end,
-            defer = function(ms, fn)
-                peer.timers[#peer.timers + 1] = { at = sim.time + ms / 1000, gen = peer.worldGen, fn = fn }
-            end,
-            portalKey = function() return "0,0,0" end,
-            findPortal = function() return nil end,
-        }
-
-        local safetyMock = {
-            active = function() return peer.active end,
-            guest = function() return peer.role == "guest" end,
-        }
 
         local ueHelpersMock = {
             GetWorld = function() return peer.world end,
             GetWorldContextObject = function() return peer.world end,
             GetPlayerController = function() return peer.localPC end,
             GetGameplayStatics = function() return gameplayStatics end,
+            GetKismetSystemLibrary = function() return kismetSystem end,
         }
 
         local overlayMock = {
@@ -767,8 +974,6 @@ function M.newSession(opts)
             apply = function() end,
         }
 
-        loaded["common"] = commonMock
-        loaded["safety"] = safetyMock
         loaded["UEHelpers"] = ueHelpersMock
         loaded["overlay"] = overlayMock
         loaded["session"] = sessionMock
@@ -777,8 +982,14 @@ function M.newSession(opts)
 
         local function customRequire(name)
             if loaded[name] ~= nil then return loaded[name] end
-            local fp = scriptsDir .. name .. ".lua"
+            local rel = name:gsub("%.", "/") .. ".lua"
+            local fp = scriptsDir .. rel
             local chunk, err = loadfile(fp, "t", env)
+            if not chunk then
+                local tfp = testScriptsDir .. rel
+                local chunk2 = loadfile(tfp, "t", env)
+                if chunk2 then chunk, err = chunk2, nil end
+            end
             if not chunk then error("ue4mock require(" .. tostring(name) .. ") failed: " .. tostring(err)) end
             local res = chunk()
             loaded[name] = res ~= nil and res or true
@@ -804,18 +1015,39 @@ function M.newSession(opts)
             return makeInvalidObject()
         end
 
-        local function staticFindObject(p)
+        -- Strict PTNative_Find: UFunction paths ("Class:Func") MUST exist in classes.funcs, matching real main.dll + common.lua:129.
+        local function nativeFind(p)
+            if type(p) ~= "string" then return nil end
+            if classes.funcs[p] then return classes.funcs[p] end
+            if p:find(":", 1, true) then return nil end
             if classes.byPath[p] then return classes.byPath[p] end
             if classes.byName[p] then return classes.byName[p] end
-            if p == "/Script/Engine.Default__KismetMathLibrary" then return { RLerp = function(_, a, b) return b end, IsValid = function() return true end } end
+            if p == "/Script/Engine.Default__GameplayStatics" then return gameplayStatics end
+            if p == "/Script/Engine.Default__KismetMathLibrary" then return kismetMath end
             if p:find("^/Game/") then return peer:asset("Object", p) end
-            return makeInvalidObject()
+            return nil
+        end
+
+        local function staticFindObject(p)
+            return nativeFind(p) or makeInvalidObject()
+        end
+
+        local function objectIdentity(addr)
+            local o = peer.byAddr[addr]
+            if not o or not o:IsValid() or o:HasAnyInternalFlags(FLAGS.PendingKill) then return nil end
+            return tostring(addr) .. ":" .. tostring(o._name or "")
+        end
+
+        local function objectMatches(key)
+            if type(key) ~= "string" then return false end
+            local addr = tonumber(key:match("^(%d+):"))
+            if not addr then return false end
+            return objectIdentity(addr) == key
         end
 
         local function msgToHost(_, kind, data)
             if peer.role ~= "guest" or not sim.host then return false end
-            sim.wireLog[#sim.wireLog + 1] = { from = peer.id, to = "host", kind = kind, data = data }
-            sim.host.inbox[#sim.host.inbox + 1] = { kind = kind, data = data, from = peer.hostPcAddr }
+            enqueuePacket(peer.id, sim.host, kind, data, peer.hostPcAddr)
             return true
         end
 
@@ -823,8 +1055,7 @@ function M.newSession(opts)
             if peer.role ~= "host" then return false end
             local g = peer.guestByPcAddr[pcAddr]
             if not g then return false end
-            sim.wireLog[#sim.wireLog + 1] = { from = "host", to = g.id, kind = kind, data = data }
-            g.inbox[#g.inbox + 1] = { kind = kind, data = data, from = g.localPC:GetAddress() }
+            enqueuePacket("host", g, kind, data, g.localPC:GetAddress())
             return true
         end
 
@@ -845,15 +1076,38 @@ function M.newSession(opts)
             getenv = function(k)
                 if k == "PT_MUTATE" then return peer.mutate ~= nil and peer.mutate or sim.mutate end
                 if k == "PT_VISUAL_ZONE" then return "1" end
+                if k == "PT_FIXTURE" then return peer.fixtureName end
                 return nil
             end,
         }, { __index = os })
 
+        -- Sandboxed io proxy so real common.lua never writes runs.txt / run-XX.log inside mod/PacificTogether/
+        local ioProxy = setmetatable({
+            open = function(path, mode)
+                if mode and mode:find("[wa+]") then return nil end
+                return io.open(path, mode)
+            end,
+        }, { __index = io })
+
+        local function peerPrint(...)
+            local parts = {}
+            for i = 1, select("#", ...) do parts[i] = tostring(select(i, ...)) end
+            local s = table.concat(parts, "\t"):gsub("^%[PacificTogether%] ", ""):gsub("\r?\n$", "")
+            if s ~= "" then
+                peer.logs[#peer.logs + 1] = s
+                if s:find("^PT|error ") then
+                    sim.errors[#sim.errors + 1] = string.format("[%s] %s", peer.id, s)
+                end
+            end
+        end
+
+        local hookIdSeq = 0
         env = setmetatable({
             os = osProxy,
+            io = ioProxy,
             require = customRequire,
             package = { loaded = loaded },
-            print = function() end,
+            print = peerPrint,
             EInternalObjectFlags = FLAGS,
             FName = makeFName,
             CreateInvalidObject = makeInvalidObject,
@@ -861,18 +1115,33 @@ function M.newSession(opts)
             LoadAsset = staticFindObject,
             FindAllOf = findAllOf,
             FindFirstOf = findFirstOf,
-            RegisterHook = function(path, fn)
+            RegisterHook = function(path, preFn, postFn)
+                local fnMeta = classes.funcs[path]
+                if not fnMeta then error("RegisterHook: UFunction not found: " .. tostring(path)) end
                 peer.hooks[path] = peer.hooks[path] or {}
-                peer.hooks[path][#peer.hooks[path] + 1] = fn
+                -- UE4SS ignores 3rd-arg postFn for non-native Blueprint functions (LuaMod.cpp:4277)
+                local effectivePost = fnMeta.native and postFn or nil
+                peer.hooks[path][#peer.hooks[path] + 1] = { pre = preFn, post = effectivePost }
+                hookIdSeq = hookIdSeq + 1
+                return hookIdSeq, hookIdSeq
             end,
             LoopInGameThreadWithDelay = function(ms, fn)
-                peer.loops[#peer.loops + 1] = { interval = ms / 1000, nextAt = sim.time + ms / 1000, fn = fn }
+                local lp = { interval = ms / 1000, nextAt = sim.time + ms / 1000, fn = fn, cancelled = false }
+                peer.loops[#peer.loops + 1] = lp
+                return lp
+            end,
+            CancelDelayedAction = function(handle)
+                if type(handle) == "table" then handle.cancelled = true end
             end,
             ExecuteInGameThreadWithDelay = function(ms, fn)
                 peer.timers[#peer.timers + 1] = { at = sim.time + ms / 1000, gen = peer.worldGen, fn = fn }
             end,
             RegisterLoadMapPreHook = function(fn) peer.preMapHooks[#peer.preMapHooks + 1] = fn end,
             RegisterLoadMapPostHook = function(fn) peer.postMapHooks[#peer.postMapHooks + 1] = fn end,
+            PTNative_Find = nativeFind,
+            PTNative_ObjectIdentity = objectIdentity,
+            PTNative_ObjectMatches = objectMatches,
+            PTNative_SetSaveGuard = function(on) peer.saveGuard = on == true end,
             PTNative_MsgReset = function() peer.inbox = {} end,
             PTNative_MsgToHost = msgToHost,
             PTNative_MsgToGuest = msgToGuest,
@@ -903,13 +1172,18 @@ function M.newSession(opts)
         rpc._isLocal = false
         local rpawn = self.host:makeBase("PDP_MainCharacter_C", { name = "RemotePawn_" .. g.id, loc = guestOpts.loc or { X = 0, Y = 0, Z = 0 } })
         rpc.Pawn = rpawn
-        rpc.PlayerState = { PlayerId = 10 + idx, IsValid = function() return true end }
+        rpc.PlayerState = {
+            PlayerId = 10 + idx,
+            IsValid = function() return true end,
+            GetPlayerName = function() return makeFName(g.id) end,
+        }
         function rpc:IsLocalController() return false end
 
         g.hostPC = rpc
         g.hostPawn = rpawn
         g.hostPcAddr = rpc:GetAddress()
         self.host.guestByPcAddr[g.hostPcAddr] = g
+        self.host.world.NetDriver.ClientConnections[#self.host.world.NetDriver.ClientConnections + 1] = { pc = rpc }
 
         self.guests[idx] = g
         self.peers[#self.peers + 1] = g
@@ -924,9 +1198,9 @@ function M.newSession(opts)
 
     for _ = 1, numGuests do sim:addGuest() end
 
-    -- Load shipping modules in dependency order on all peers (or a specific peer)
+    -- Load shipping modules in dependency order on all peers (real common.lua + safety.lua load automatically via require)
     function sim:loadModules(names, targetPeers)
-        names = names or { "net", "foliage", "visual", "loot", "guestact" }
+        names = names or { "common", "safety", "net", "foliage", "visual", "loot", "guestact" }
         for _, p in ipairs(targetPeers or self.peers) do
             for _, n in ipairs(names) do
                 p.modules[n] = p.require(n)
@@ -934,13 +1208,14 @@ function M.newSession(opts)
         end
     end
 
-    -- Advance virtual time deterministically in small increments, running timers and loops
+    -- Advance virtual time deterministically in small increments, flushing in-flight packets, timers, and loops
     function sim:advance(seconds, stepSec)
         stepSec = stepSec or 0.05
         local target = self.time + seconds
         while self.time < target - 1e-9 do
             local nextT = math.min(target, self.time + stepSec)
             self.time = nextT
+            flushInFlight()
             for _, p in ipairs(self.peers) do
                 -- One-shot timers
                 local i = 1
@@ -958,20 +1233,20 @@ function M.newSession(opts)
                 end
                 -- Repeating loops
                 for _, lp in ipairs(p.loops) do
-                    if lp.nextAt <= self.time + 1e-9 then
+                    if not lp.cancelled and lp.nextAt <= self.time + 1e-9 then
                         lp.nextAt = self.time + lp.interval
                         local ok, err = pcall(lp.fn)
                         if not ok then self.errors[#self.errors + 1] = string.format("[%s] loop error: %s", p.id, tostring(err)) end
                     end
                 end
             end
+            flushInFlight()
         end
     end
 
     -- Complete the real net.lua + loot.lua + visual.lua handshake so all guests reach lifecycle == "active"
     function sim:handshake(maxSeconds)
         maxSeconds = maxSeconds or 20
-        -- car.lua is mocked, so mark car baseline complete on every guest (just like car.lua does on first car snapshot)
         for _, g in ipairs(self.guests) do
             if g.modules.net then g.modules.net.baselineComplete("car") end
         end
@@ -981,7 +1256,6 @@ function M.newSession(opts)
             local allReady = true
             for _, g in ipairs(self.guests) do
                 if g.modules.net then
-                    -- Re-signal car baseline after g.net.cap resets baselineParts/baselineComplete
                     g.modules.net.baselineComplete("car")
                     if g.modules.net.lifecycle() ~= "active" or self.host.modules.net.lifecycle(g.hostPC) ~= "active" then
                         allReady = false
@@ -998,10 +1272,18 @@ function M.newSession(opts)
     end
 
     function sim:triggerMapChange(peerList)
+        local ref = function(v) return { get = function() return v end } end
+        local dummyObj = { IsValid = function() return true end }
         for _, p in ipairs(peerList or self.peers) do
             p.worldGen = p.worldGen + 1
-            for _, fn in ipairs(p.preMapHooks) do pcall(fn) end
-            for _, fn in ipairs(p.postMapHooks) do pcall(fn) end
+            for _, fn in ipairs(p.preMapHooks) do
+                local ok, err = pcall(fn, ref(dummyObj), ref(p.world), ref(dummyObj), ref(dummyObj))
+                if not ok then self.errors[#self.errors + 1] = string.format("[%s] preMapHook error: %s", p.id, tostring(err)) end
+            end
+            for _, fn in ipairs(p.postMapHooks) do
+                local ok, err = pcall(fn, ref(dummyObj), ref(p.world), ref(dummyObj), ref(dummyObj))
+                if not ok then self.errors[#self.errors + 1] = string.format("[%s] postMapHook error: %s", p.id, tostring(err)) end
+            end
         end
     end
 
@@ -1012,6 +1294,116 @@ function M.newSession(opts)
     end
 
     return sim
+end
+
+-- Execute an unmodified test/PacificTogetherTest/Scripts/scenarios/<scenario>.lua end-to-end in-process against the
+-- unmodified shipping mod modules. Returns { ok, checks, failed, sim }.
+function M.runScenario(opts)
+    opts = opts or {}
+    local scenario = assert(opts.scenario, "opts.scenario required")
+    local sim = M.newSession({
+        root = assert(opts.root, "opts.root required"),
+        guests = 1,
+        mutate = opts.mutate or "",
+        map = opts.map or "Rural_Forest_Radio_Scylla_02",
+    })
+    if opts.setupBeforeLoad then opts.setupBeforeLoad(sim) end
+    sim:loadModules(opts.modules or { "common", "safety", "net", "foliage", "visual", "loot", "guestact" })
+    sim:handshake()
+
+    local checks, failed = {}, {}
+    local done = { host = false, client = false }
+
+    local function attachPeerScenario(peer, roleName)
+        local T = {
+            ROLE = roleName,
+            MUTATE = sim.mutate,
+            HOST = "127.0.0.1:7777",
+            CHAR = "PDP_MainCharacter_C",
+            log = function(fmt, ...)
+                peer.env.print(string.format(fmt, ...))
+            end,
+            world = function() return peer.world end,
+            map = function() return sim.mapName end,
+            netMode = function() return peer.mode end,
+            listening = function() return peer.role == "host" end,
+            localPC = function() return peer.localPC end,
+            myPawn = function() return peer.pawn end,
+            inWorld = function(o)
+                return o ~= nil and o:IsValid() and not o:HasAnyInternalFlags(FLAGS.PendingKill)
+                    and o:GetWorld():GetFullName() == peer.world:GetFullName()
+            end,
+            cls = function(o) return (o and o:IsValid()) and o:GetClass():GetFName():ToString() or "none" end,
+            name = function(o) return (o and o:IsValid()) and o:GetFullName() or "none" end,
+            first = function(c) return peer.findFirstOf(c) end,
+            dist = function(a, b)
+                local p, q = a:K2_GetActorLocation(), b:K2_GetActorLocation()
+                return math.sqrt((p.X - q.X) ^ 2 + (p.Y - q.Y) ^ 2 + (p.Z - q.Z) ^ 2)
+            end,
+            loadFixture = function() return {} end,
+            onMap = function(m)
+                return { check = "map_" .. m, timeout = 5, cond = function() return true end }
+            end,
+        }
+        local make = peer.require("scenarios." .. scenario)
+        local steps = make(T)
+        local idx, started, lp = 1, math.floor(sim.time), nil
+        lp = peer.env.LoopInGameThreadWithDelay(1000, function()
+            if idx > #steps then
+                done[roleName] = true
+                peer.env.CancelDelayedAction(lp)
+                return
+            end
+            local s, elapsed = steps[idx], math.floor(sim.time) - started
+            local finished = true
+            if s.run then
+                local ok, err = pcall(s.run)
+                if not ok then
+                    sim.errors[#sim.errors + 1] = string.format("[%s] scenario %s step %d error: %s", roleName, scenario, idx, tostring(err))
+                end
+            elseif s.wait then
+                finished = elapsed >= s.wait
+            else
+                local ok, r = pcall(s.cond)
+                local pass = ok and r == true
+                local limit = math.min(s.timeout or 60, opts.maxCheckTimeout or (s.timeout or 60))
+                if pass or elapsed >= limit then
+                    local rec = { side = roleName, name = s.check, pass = pass, detail = ok and ("t=" .. elapsed) or ("err=" .. tostring(r)) }
+                    checks[#checks + 1] = rec
+                    if not pass then failed[#failed + 1] = rec end
+                else
+                    finished = false
+                    if s.tick then pcall(s.tick, elapsed) end
+                end
+            end
+            if not finished then return end
+            idx, started = idx + 1, math.floor(sim.time)
+            if idx > #steps then
+                done[roleName] = true
+                peer.env.CancelDelayedAction(lp)
+            end
+        end)
+    end
+
+    attachPeerScenario(sim.host, "host")
+    attachPeerScenario(sim.guests[1], "client")
+
+    local maxSec = opts.maxSeconds or 300
+    local deadline = sim.time + maxSec
+    while sim.time < deadline and not (done.host and done.client) do
+        sim:advance(0.5, 0.1)
+    end
+    if not (done.host and done.client) then
+        failed[#failed + 1] = { side = "runner", name = "scenario_timeout", pass = false, detail = string.format("host=%s client=%s", tostring(done.host), tostring(done.client)) }
+    end
+
+    return {
+        ok = (#failed == 0 and #sim.errors == 0),
+        checks = checks,
+        failed = failed,
+        errors = sim.errors,
+        sim = sim,
+    }
 end
 
 return M
