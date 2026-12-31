@@ -34,6 +34,7 @@ local NOCAR = os.getenv("PT_MUTATE") == "nocarloot"
 local NOFALL = os.getenv("PT_MUTATE") == "nofall"
 local NOROTATE = os.getenv("PT_MUTATE") == "norotationsync"
 local NOITEMSTATE = os.getenv("PT_MUTATE") == "noitemstate"
+local NO_PART_NEAR = os.getenv("PT_MUTATE") == "nopartnear"
 
 local INV = { "Inventory_Trunk", "Inventory_LargeTrunk", "Inventory_Garage", "Inventory_GarageLarge", "Inventory_GarageExpansion1",
               "Inventory_GarageExpansion1_Large", "Inventory_Garage_BackRoom", "Inventory_Tubes_In", "Inventory_Tubes_Out", "Inventory_GarageTransfer" }
@@ -1108,7 +1109,7 @@ local function scanChanges()
     local spots = tickN % 4 == 1 and playerSpots()
     -- the other parts, round robin: each one at least every ~30 s, 3 per tick (10 per tick, every 10 s, was ~0.5 s of each
     -- minute on both sides in a zone; FPS hunt 2026-11-01)
-    local far, farR, farW = 3, 6, 3
+    local far, farR, farW = NO_PART_NEAR and 3 or 6, 6, 3
     local now = os.clock()
     -- a pass over all entities, spread over ticks: in one go it was ~550 ms a minute with 23-35 ms hitches on a rendered host
     -- (loot time changes=557, PT|perf max 35 ms, 2026-11-12). CHANGES_BUDGET per tick; the next tick goes on where this one stopped.
@@ -1154,12 +1155,21 @@ local function scanChanges()
         elseif e.kind == "P" then
             -- a part's full key (fuel, wear, contents) is costly (~0.4 ms) and changes slowly: every 2 s near a player
             -- (all 206 parts of a zone took 60-250 ms per check, 2026-10-22)
-            local close = spots and entityAlive(e) and inReach(e.actor, spots)
-            local due = close or (far > 0 and now - (e.at or 0) > 30)
-            if due and not close then far = far - 1 end
-            if due then e.at = now end
+            local due
+            if NO_PART_NEAR then
+                local close = spots and entityAlive(e) and inReach(e.actor, spots)
+                due = close or (far > 0 and now - (e.at or 0) > 30)
+                if due and not close then far = far - 1 end
+                if due then e.at = now end
+            else
+                if spots then e.near = entityAlive(e) and inReach(e.actor, spots) end
+                local nearDue = e.near and (not e.at or now - e.at >= 2)
+                local farDue = (not e.near) and far > 0 and (not e.at or now - e.at > 10)
+                due = nearDue or farDue
+                if farDue then far = far - 1 end
+            end
             if due and entityAlive(e) and alive(e.actor.ItemInstance) then
-                e.at = os.clock()
+                e.at = NO_PART_NEAR and os.clock() or now
                 -- siphoned fuel, worn durability: the part's item state
                 local s = partKey(e.actor)
                 if s ~= e.last then

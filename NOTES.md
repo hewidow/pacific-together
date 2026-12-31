@@ -1796,3 +1796,26 @@ Observations (`tools/model/rogue_check.py` on the cooked meshes, pictures in `lo
 - Fix: each removes itself in `OnUObjectArrayShutdown`, as UE4SS's own do. Same garage pair, both windows closed with WM_CLOSE: no critical
   error, no crash folder, log ends in "Exiting." Not tried: quitting from the main menu or from a zone.
 - Unknown: the owner's real-install crash on exit the same day was an access violation (0x0) with old 0.9.3.2 Lua mixed in, not this message.
+
+
+## 2026-12-31: `feat/guest-upgrades-scan-loot-sync` rebased cleanly onto `main` (`f34e4f1`, 0.9.8.5, protocol 14)
+
+- Branch reset onto `main` (`f34e4f1`) dropping all `0.9.7.1` and `0.9.7.2` commits (preserved on `release/0.9.7.1` and
+  `release/0.9.7.2`); pre-rebase working-tree diff backed up outside git. Version/protocol remain `0.9.8.5` / `14`.
+- Already fixed on `main` (not re-applied): `BPMT_CraftedItem_C`, `BPMT_HasLogEntryBeenScanned_C`, `BPMT_PlayerInCar_C`,
+  `BPMT_CarPartInstalled_C` (`world/story.lua`), and guest -> host `LogBook` forwarding `g.prog.lbadd` (`world/progression.lua`
+  + `core/net.lua`).
+- Retained and adapted onto `main`:
+  - `core/net.lua`: added `g.prog.upg` to `protected(kind)`.
+  - `world/progression.lua`: enhanced host `g.prog.lbadd` to call `m:ScanObject(obj)` before `LogBook:AddEntry` fallback
+    and push `lb` + `wb` (`noscansync`); added bidirectional `g.prog.upg` player-equipment upgrade sync with strict
+    `safeUpgradePath`, `puReady`/`applyingPu`/`puKnown`/`puSentUp`, 15 s in-flight grace in `applyPu`, lazy pre-hook on
+    `BP_MainCharacterManager_C:Add Player Upgrade`, and backup 1 s poll (`noupgsync`).
+  - `inventory/loot.lua`: fixed `kind == "P"` `e.near` caching across time-sliced `scanChanges()` ticks and lowered
+    far-part cooldown 30 s -> 10 s (`far = 6`, `nopartnear`).
+  - `test/PacificTogetherTest/Scripts/scenarios/progsync.lua`: added guest -> host `ScanObject` check using an
+    already-loaded `ItemArchetype` absent from host `LogBook`.
+  - `tools/tests/ue4mock.lua`, `tools/tests/test-prog-loot-sync.lua`, `tools/test-prog-loot-sync.ps1`: `main`-layout offline tests.
+- Verification boundary: PowerShell 5.1 AST parse and lexical Lua block/bracket balance ran in the sandbox;
+  `tools/test-prog-loot-sync.ps1` could not run here because `local/lua-tests/lua.exe` is git-ignored and `native/RE-UE4SS` is
+  uninitialized in this worktree. Live two-client UE4 runs (`progsync`, `lootsync2`) were not run.

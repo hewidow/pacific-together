@@ -14,6 +14,9 @@ local ov = require("overlay")
 local M = {}
 if os.getenv("PT_MUTATE") == "noprog" then return M end
 
+local NO_SCAN = os.getenv("PT_MUTATE") == "noscansync"
+local NO_UPG = os.getenv("PT_MUTATE") == "noupgsync"
+
 local CHUNK = 28000
 local SKIP = { ["WB.WorldState.TimeOfDay"] = true, ["WB.Statistics.Fuel.Spent"] = true } -- change every frame while driving; world.lua owns time and weather; WB.Quests/Missions belong to story.lua
 
@@ -48,6 +51,19 @@ local function mcm() local m = FindFirstOf("BP_MainCharacterManager_C"); return 
 local function path(o) return o:GetFullName():match("^%S+ (.+)$") end
 local function short(o) return o:GetFName():ToString() end
 local function split(s) local r = {}; for p in s:gmatch("[^;]+") do r[#r + 1] = p end; return r end
+
+local function safeUpgradePath(p)
+    return type(p) == "string" and #p > 0 and #p <= 300
+        and (p:find("^/Game/") ~= nil or p:find("^/PDFeature_Fig/") ~= nil)
+        and p:find("PlayerEquipment/", 1, true) ~= nil
+        and p:find("IA_PlayerEquipment_", 1, true) ~= nil
+        and p:match("^[%w_/%.%-]+$") ~= nil
+        and not p:find("%.%.", 1, true)
+        and not p:find("/Engine/", 1, true)
+end
+
+local applyingPu, puReady = false, false
+local puKnown, puSentUp = {}, {}
 
 -- host: the four sections as arrays of strings ------------------------------------------------------------------------
 
@@ -250,7 +266,7 @@ end)
 
 -- Bidirectional LogBook: Guest scans (C), lore pickups & audio tapes are forwarded to Host's authoritative LogBook
 net.on("g.prog.lbadd", function(pc, data)
-    if common.netMode() ~= "listen" or type(data) ~= "string" or #data < 6 or #data > 300 then return end
+    if NO_SCAN or common.netMode() ~= "listen" or type(data) ~= "string" or #data < 6 or #data > 300 then return end
     if data:find("..", 1, true) or data:find("/Engine/", 1, true) or not data:match("^/[%w_-]+/[%w_/%.-]+$") then return end
     local m = pm()
     local lb = m and m.LogBook
@@ -266,15 +282,72 @@ net.on("g.prog.lbadd", function(pc, data)
         log("PT|prog host lbadd asset not found: %s", data)
         return
     end
-    local ok, err = pcall(function() lb:AddEntry(obj) end)
+    pcall(function() m:ScanObject(obj) end)
+    local hasEntry = false
+    for i = 1, #lb.Entries do
+        local o = lb.Entries[i].DataObject
+        if valid(o) and path(o) == data then hasEntry = true; break end
+    end
+    local ok, err = true, nil
+    if not hasEntry then ok, err = pcall(function() lb:AddEntry(obj) end) end
     if ok then
         lastCount.lb = nil
+        lastSent.wb = nil
         log("PT|prog host added guest logbook entry %s (from %s)", data:match("[^.]+$") or data, ov.nameOf(pc))
-        common.defer(80, function() pcall(broadcastSec, "lb", false) end)
+        common.defer(80, function()
+            pcall(broadcastSec, "lb", false)
+            pcall(broadcastSec, "wb", false)
+        end)
     else
         log("PT|error prog host lbadd %s %s", data, tostring(err))
     end
 end)
+
+-- Bidirectional Player Equipment Upgrades: guest-crafted IA_PlayerEquipment_* upgrades are forwarded to Host
+net.on("g.prog.upg", function(pc, data)
+    if NO_UPG or common.netMode() ~= "listen" or not safety.active() or not safeUpgradePath(data) then return end
+    local c = mcm()
+    if not c then return end
+    local exists = false
+    c.PlayerUpgradesUnlocked:ForEach(function(_, o)
+        local a = o:get()
+        if valid(a) and path(a) == data then exists = true end
+    end)
+    if exists then return end
+    local obj = loadAsset(data)
+    if not valid(obj) then
+        log("PT|prog host upg asset not found: %s", data)
+        return
+    end
+    local ok, err = pcall(function() c["Add Player Upgrade"](c, obj) end)
+    if ok then
+        lastCount.pu = nil
+        lastSent.pu = nil
+        log("PT|prog host added guest player upgrade %s (from %s)", data:match("[^.]+$") or data, ov.nameOf(pc))
+        ov.post(ov.nameOf(pc) .. " crafted " .. short(obj), "good", "prog.upg")
+        common.defer(80, function() pcall(broadcastSec, "pu", false) end)
+    else
+        log("PT|error prog host upg %s %s", data, tostring(err))
+    end
+end)
+
+local upgHooked = false
+local function hookUpgrade()
+    if upgHooked or NO_UPG then return end
+    upgHooked = pcall(RegisterHook, "/Game/Systems/Managers/BP_MainCharacterManager.BP_MainCharacterManager_C:Add Player Upgrade", function(self, upg)
+        if NO_UPG or not safety.guest() or not puReady or applyingPu or net.lifecycle() ~= "active" then return end
+        local o = upg:get()
+        local p = valid(o) and path(o) or nil
+        if safeUpgradePath(p) and not puKnown[p] and not puSentUp[p] then
+            if net.toHost("g.prog.upg", p) then
+                puKnown[p] = true
+                puSentUp[p] = os.clock()
+                log("PT|prog guest -> host player upgrade %s", p:match("[^.]+$") or p)
+            end
+        end
+    end)
+    if upgHooked then log("PT|prog upgrade hook registered") end
+end
 
 -- D6: the host's penalty hits the guest's backpack too. The mode is resolved here (-1 = the setting), the guest rolls its own items.
 local penaltyHooked = false
@@ -767,6 +840,7 @@ local function resetGuestSaveState()
         end)
     end
     -- 5) Wipe character upgrades (8-slot hotbar -> 4, T3 backpack -> T1, armor/gloves)
+    puReady, puKnown, puSentUp = false, {}, {}
     local c = mcm()
     if c then
         pcall(function()
@@ -817,11 +891,12 @@ local function resetGuestSaveState()
 end
 RegisterLoadMapPreHook(function()
     if safety.guest() then hadGuestSession = true end
-    lbBatch, applyingLb = nil, false
+    lbBatch, applyingLb, applyingPu = nil, false, false
 end)
 RegisterLoadMapPostHook(function()
     lbSeen, lbCount, lbExpected, lbReady, lbBatch = {}, 0, nil, false, nil
     lbKnown, lbSentUp, applyingLb = {}, {}, false
+    puReady, puKnown, puSentUp, applyingPu = false, {}, {}, false
     -- Full clean-slate reset when Guest returns to Main Menu so two saves NEVER bleed into each other!
     local w = UEHelpers.GetWorld()
     if hadGuestSession and valid(w) and w:GetFName():ToString() == "RB_MainMenu" then
@@ -932,45 +1007,55 @@ local function applyPu(data)
     local wantList, wantSet = split(data or ""), {}
     for _, p in ipairs(wantList) do wantSet[p] = true end
     local have, haveCount, hasExtra = {}, 0, false
+    local nowT = os.clock()
     c.PlayerUpgradesUnlocked:ForEach(function(_, o)
         local a = o:get()
         if valid(a) then
             local p = path(a)
             have[p] = true
             haveCount = haveCount + 1
-            if not wantSet[p] then hasExtra = true end
+            if not wantSet[p] and not (puSentUp[p] and nowT - puSentUp[p] < 15.0) then hasExtra = true end
         end
     end)
-    if hasExtra then
-        -- Prune stale character upgrades (8-slot hotbar, large backpack, gloves/armor/rad curves) from a previous save!
-        pcall(function() c.PlayerUpgradesUnlocked:Empty() end)
-        have = {}
-        local added = 0
+    applyingPu = true
+    local ok, err = pcall(function()
+        if hasExtra then
+            -- Prune stale character upgrades (8-slot hotbar, large backpack, gloves/armor/rad curves) from a previous save!
+            pcall(function() c.PlayerUpgradesUnlocked:Empty() end)
+            have, puKnown = {}, {}
+            local added = 0
+            for _, p in ipairs(wantList) do
+                puKnown[p] = true
+                local o = StaticFindObject(p)
+                if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end
+                if valid(o) then
+                    pcall(c["Add Player Upgrade"], c, o)
+                    have[p] = true
+                    added = added + 1
+                end
+            end
+            if added == 0 then
+                pcall(function() c:RebuildPlayerUpgrades() end)
+            end
+            log("PT|prog guest reset stale player upgrades (%d -> %d)", haveCount, added)
+            return
+        end
         for _, p in ipairs(wantList) do
-            local o = StaticFindObject(p)
-            if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end
-            if valid(o) then
-                pcall(c["Add Player Upgrade"], c, o)
-                have[p] = true
-                added = added + 1
+            puKnown[p] = true
+            if not have[p] then
+                local o = StaticFindObject(p)
+                if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end
+                if valid(o) then
+                    c["Add Player Upgrade"](c, o) -- the game's own: adds it and rebuilds pack layout, hotbar and damage curves
+                    log("PT|prog guest player upgrade %s", p:match("[^.]+$"))
+                end
             end
         end
-        if added == 0 then
-            pcall(function() c:RebuildPlayerUpgrades() end)
-        end
-        log("PT|prog guest reset stale player upgrades (%d -> %d)", haveCount, added)
-        return
-    end
-    for _, p in ipairs(wantList) do
-        if not have[p] then
-            local o = StaticFindObject(p)
-            if not valid(o) then pcall(LoadAsset, p); o = StaticFindObject(p) end
-            if valid(o) then
-                c["Add Player Upgrade"](c, o) -- the game's own: adds it and rebuilds pack layout, hotbar and damage curves
-                log("PT|prog guest player upgrade %s", p:match("[^.]+$"))
-            end
-        end
-    end
+    end)
+    applyingPu = false
+    if not ok then error(err) end
+    puReady = true
+    for p in pairs(wantSet) do puKnown[p] = true; puSentUp[p] = nil end
 end
 
 function M.reapplyWb() if safety.guest() and next(hostWb) then pcall(applyWb, nil) end end
@@ -1055,12 +1140,13 @@ end)
 -- Also watch Guest's LogBook for local discoveries (C scans, lore pickups, audio tapes) and forward them to Host!
 local lastAsk = 0
 LoopInGameThreadWithDelay(1000, function()
-    if not safety.guest() then got = false; return end
+    if not safety.guest() then got, puReady, puKnown, puSentUp = false, false, {}, {}; return end
     local pc = UEHelpers.GetPlayerController()
     local pawn = valid(pc) and pc.Pawn
     if not (pawn and valid(pawn) and pm() and gstate()) then return end
+    if not upgHooked and not NO_UPG and mcm() then hookUpgrade() end
     if not got and os.time() - lastAsk >= 3 then lastAsk = os.time(); net.toHost("g.prog.hi", "") end
-    if lbReady and not applyingLb and net.lifecycle() == "active" then
+    if not NO_SCAN and lbReady and not applyingLb and net.lifecycle() == "active" then
         local m = pm()
         local lb = m and m.LogBook
         if valid(lb) then
@@ -1082,6 +1168,25 @@ LoopInGameThreadWithDelay(1000, function()
                     end
                 end
             end
+        end
+    end
+    if not NO_UPG and puReady and not applyingPu and net.lifecycle() == "active" then
+        local c = mcm()
+        if c then
+            local nowT = os.clock()
+            c.PlayerUpgradesUnlocked:ForEach(function(_, o)
+                local a = o:get()
+                if valid(a) then
+                    local p = path(a)
+                    if safeUpgradePath(p) and not puKnown[p] and not puSentUp[p] then
+                        if net.toHost("g.prog.upg", p) then
+                            puKnown[p] = true
+                            puSentUp[p] = nowT
+                            log("PT|prog guest -> host player upgrade %s", p:match("[^.]+$") or p)
+                        end
+                    end
+                end
+            end)
         end
     end
 end)

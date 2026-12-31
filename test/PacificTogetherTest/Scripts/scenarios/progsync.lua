@@ -2,7 +2,8 @@
 -- upgrades / story flags (whiteboard), research unlocks, logbook and ARC route legs equal the host's; a change on the host
 -- (a new tag, an unlocked node) reaches it; and the host's run-failure item penalty also hits the guest's backpack, in the file
 -- the host keeps for it too.
--- Run: tools/run-test.ps1 -Scenario progsync -Fixture zone -Headless     Mutation noprog: progression.lua inert.
+-- Run: tools/run-test.ps1 -Scenario progsync -Fixture zone -Headless
+-- Mutations: noprog (progression.lua inert), noscansync (guest->host scans off), noupgsync (guest->host player upgrades off).
 return function(T)
     local L = require("scenarios.sessionlib")(T)
     local G = require("scenarios.guestchar")
@@ -113,6 +114,41 @@ return function(T)
             T.log("PT|info host player upgrade added=%s", tostring(hasUpgrade()))
         end })
         add({ check = "host_guest_got_change_ack", timeout = 60, cond = function() return has("t.changed") end })
+        -- guest -> host scan sync using an already-loaded ItemArchetype not yet in host LogBook
+        local gscanPath = nil
+        add({ run = function()
+            local lb = pm().LogBook
+            local have = {}
+            for i = 1, #lb.Entries do
+                local eo = lb.Entries[i].DataObject
+                if eo and eo:IsValid() then have[p2(eo)] = true end
+            end
+            for _, a in ipairs(FindAllOf("ItemArchetype") or {}) do
+                if alive(a) then
+                    local ap = p2(a)
+                    if ap and ap:find("^/Game/") and not have[ap] and not ap:find("/Engine/Transient", 1, true) then
+                        gscanPath = ap
+                        break
+                    end
+                end
+            end
+            if gscanPath then
+                T.log("PT|info host requests guest scan of %s", gscanPath)
+                sendGuest("t.gscan", gscanPath)
+            else
+                T.log("PT|info no unscanned loaded ItemArchetype found for guest scan check")
+                sendGuest("t.gscan", "")
+            end
+        end })
+        add({ check = "host_guest_scan_reaches_host", timeout = 45, cond = function()
+            if not gscanPath then return has("t.gscanok") end
+            local lb = pm().LogBook
+            for i = 1, #lb.Entries do
+                local eo = lb.Entries[i].DataObject
+                if eo and eo:IsValid() and p2(eo) == gscanPath then return true end
+            end
+            return false
+        end })
         add({ check = "host_file_has_guest_items", timeout = 120, cond = function() return has("t.filled") and items(line()) == 10 end })
         -- run failure: the game's own penalty call on the host (what TravelToGarage's failed-run path and a death make)
         add({ run = function()
@@ -152,6 +188,16 @@ return function(T)
         return found
     end })
     add({ run = function() sendHost("t.changed") end })
+    add({ check = "guest_cmd_gscan", timeout = 45, cond = function() return has("t.gscan") end })
+    add({ run = function()
+        local p = got["t.gscan"]
+        if p and p ~= "" then
+            local o = StaticFindObject(p)
+            if not (o and o:IsValid()) then pcall(LoadAsset, p); o = StaticFindObject(p) end
+            if o and o:IsValid() then pm():ScanObject(o) end
+        end
+        sendHost("t.gscanok")
+    end })
     -- fill the backpack, wait until the host holds the record, then the host's penalty
     add({ wait = 12 })
     add({ run = function()

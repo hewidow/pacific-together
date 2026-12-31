@@ -58,7 +58,7 @@ local function protected(kind)
         or kind == "g.garage.btn" or kind == "g.garage.charge" or kind == "g.garage.map" or kind == "g.garage.zeti" or kind == "g.car.ctl" or kind == "g.car.drive"
         or kind == "g.vis.keypad" or kind == "g.anomhit" or kind == "g.car.nativeSeat" or kind == "g.car.door" or kind == "g.doc.hp"
         or kind == "g.quirks.cure" or kind == "g.quirks.know" or kind == "g.rad.held" or kind == "g.rmap.act" or kind == "g.rmap.hover" or kind == "g.rmap.tbl"
-        or kind == "g.prog.lbadd"
+        or kind == "g.prog.lbadd" or kind == "g.prog.upg"
 end
 -- seat intents only need the car itself: they do not wait for the loot/world baseline (a guest leaving the car after a junction waited ~10-40 s)
 local function carSeat(kind)

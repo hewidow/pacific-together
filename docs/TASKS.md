@@ -31,7 +31,8 @@ Client notifications, damage feedback, passenger controls and item physics: [PT4
 | Work | Starting points | Completion evidence |
 |---|---|---|
 | Guest anchor duplication | 2026-11-17: no repro (`anchordup` 23/23); a guest-fed anchor is banked once (`exitdeposit`, mutation `noanchorbank`) | Close after a hand run confirms |
-| Guest tutorial progress | 2026-11-17: route planner / mechanic mode steps done by the guest reach the host (`storytask`, [spike](spikes/tutorial.md)); CraftedItem, scanning, PlayerInCar unchecked | Rendered guest opens the planner; remaining step kinds |
+| Guest tutorial progress | 2026-12-31: `main` (0.9.8.5) already handles `BPMT_CraftedItem_C`, `BPMT_HasLogEntryBeenScanned_C`, `BPMT_PlayerInCar_C`, `BPMT_CarPartInstalled_C`, and `g.prog.lbadd`; `feat/guest-upgrades-scan-loot-sync` adds `ScanObject` on host `g.prog.lbadd` (mutation `noscansync`) and bidirectional `g.prog.upg` player upgrades (mutation `noupgsync`) | Run `tools/test-prog-loot-sync.ps1` + live two-client `progsync` & rendered check |
+| Abandoned-car part sync timing (`lootsync2`) | 2026-12-31: `inventory/loot.lua` `scanChanges()` now caches `e.near` for `kind == "P"` and lowers far-part cooldown 30 s -> 10 s (`far = 6`; mutation `nopartnear`) | Run `tools/test-prog-loot-sync.ps1` + live two-client `lootsync2` |
 | Passenger re-entry pose | 2026-11-17: headless `zoneexit` keeps the guest on the passenger seat after re-entry (37/37) | Rendered pose check |
 | T06: full-run playtest | Packaged `PacificTogether.exe`, `tools/play-local.ps1` | Garage, junctions, gateway, death/failure, leave/rejoin; both logs and observed defects |
 | T10 / R10: DLC handshake and compatibility | `session.lua`, game files from an authorized copy | Report ownership; establish which base/DLC combinations actually load, without assuming support |

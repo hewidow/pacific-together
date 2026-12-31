@@ -133,6 +133,21 @@ guest autojoins; `-Fixture coop-garage|coop-zone|coop-gateway` loads an owner-su
 `-Port`, `-ResX` and `-ResY`. Close both games or press Ctrl+C to end the session and restore saves.
 This helper does not give the guest a live console; use MCP for live debugging.
 
+## Offline Lua closed-loop tests (no game required)
+
+Pure-Lua sync logic can be checked offline with `tools/test-prog-loot-sync.ps1`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-prog-loot-sync.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-prog-loot-sync.ps1 -LuaExe <path-to-lua.exe>
+```
+
+`tools/tests/ue4mock.lua` adapts to the `0.9.8.5+` subfolder layout (`core/`, `world/`, `inventory/`, etc.), and
+`tools/tests/test-prog-loot-sync.lua` verifies protected `g.prog.upg`/`g.prog.lbadd` intents, host `ScanObject` invocation,
+bidirectional player-equipment upgrades (including stale-upgrade pruning and 15 s in-flight grace), `loot.lua` kind-P
+near/far timing, and the three failing mutations (`noscansync`, `noupgsync`, `nopartnear`). Offline mocks do not replace
+live two-client UE4 tests.
+
 ## Live bug-fix loop
 
 1. Start MCP `session_start players=2 headless=false seconds=3600` with the required fixture.

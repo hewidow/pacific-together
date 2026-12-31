@@ -5,6 +5,19 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ## [Unreleased]
 
+### Fixed
+
+- **Guest player-equipment upgrades reach the host:** unlocking a player equipment upgrade (`IA_PlayerEquipment_*`)
+  on the guest now sends a validated intent (`g.prog.upg`) to the host, which applies it and broadcasts to all guests
+  without echo loops. Prior-save upgrades are pruned before any upload, and a 15 s in-flight grace protects newly
+  crafted upgrades from older `g.prog.pu` snapshots. (Needs a live two-client check.)
+- **Guest scans also trigger host `ScanObject`:** `g.prog.lbadd` on the host now calls `BP_ProgressionManager_C:ScanObject`
+  before falling back to `LogBook:AddEntry`, so `WB.Scanning.*` tags and scan delegates fire and broadcast with the
+  updated LogBook. (Needs a live two-client check.)
+- **Abandoned-car part sync timing regression (`lootsync2`):** `inventory/loot.lua`'s time-sliced `scanChanges()` now
+  caches `e.near` for wreck parts (`kind == "P"`), checks nearby parts every 2 s, and lowers far-part cooldown from
+  30 s to 10 s (`far = 6`). (Needs a live two-client check.)
+
 ## [0.9.8.5] - 2026-12-30 (preview)
 
 Network protocol **14**. The host and all guests need this same version (a 0.9.8.4 player cannot join).
