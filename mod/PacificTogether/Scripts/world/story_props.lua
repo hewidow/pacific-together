@@ -133,21 +133,29 @@ local function applyPropEvent(kind, key, verb, isHostExec)
             elseif verb == "mountain" then pcall(function() a:SetMuralMountain() end)
             elseif verb == "hooks" then pcall(function() a:SetMuralHooks() end) end
         elseif kind == "audiolog" then
+            if os.getenv("PT_MUTATE") == "noaudiologsync" then return end
             local a = findNear("BP_Spawn_Resource_Grab_AudioLog_C", key, 300)
             if not live(a) then return end
             if verb == "grab" then
+                pcall(function() a:DataBlock_OpenLoad() end)
+                pcall(function() if live(a.Highlight) then a.Highlight:SetActive(false, false) end end)
+                pcall(function() if live(a.GrabbableMesh) then a.GrabbableMesh:K2_DestroyComponent(a) end end)
+                pcall(function() a.SuccessfullyGrabbed = true; a.open = true end)
                 if isHostExec then
                     pcall(function()
-                        if live(a.Highlight) then
-                            a.Highlight:InteractPressed(nil)
-                            a.Highlight:InteractReleased(nil)
+                        local pm = FindFirstOf("BP_ProgressionManager_C")
+                        local lb = live(pm) and pm.LogBook
+                        local entry = a.LogbookData
+                        if live(lb) and live(entry) then
+                            local targetPath = entry:GetFullName():match("^%S+ (.+)$")
+                            local exists = false
+                            for i = 1, #lb.Entries do
+                                local o = lb.Entries[i].DataObject
+                                if live(o) and o:GetFullName():match("^%S+ (.+)$") == targetPath then exists = true; break end
+                            end
+                            if not exists then lb:AddEntry(entry) end
                         end
                     end)
-                else
-                    pcall(function() a:DataBlock_OpenLoad() end)
-                    pcall(function() if live(a.Highlight) then a.Highlight:SetActive(false, false) end end)
-                    pcall(function() a:SetActorHiddenInGame(true) end)
-                    pcall(function() a:SetActorEnableCollision(false) end)
                 end
             end
         elseif kind == "tagtrig" and isHostExec then
@@ -178,7 +186,7 @@ net.on("g.sprop.act", function(pc, data)
     }
     local target = clsMap[kind] and findNear(clsMap[kind], key, kind == "arch" and 800 or 450) or nil
     if not live(target) then return end
-    if not pawnNear(pc, target, kind == "arch" and 3500 or (kind == "stab" and 2500 or 1200)) then return end
+    if not pawnNear(pc, target, kind == "arch" and 3500 or (kind == "audiolog" and 3000 or (kind == "stab" and 2500 or 1200))) then return end
     log("PT|sprop host executes guest %s %s @%s", kind, verb, key)
     applyPropEvent(kind, key, verb, true)
     -- Relay visual FX to all other guests
@@ -299,9 +307,25 @@ local function ensureHooks()
         end)
     end
 
-    -- 5. World Collectible Audio Logs
+    -- 5. World Collectible Audio Logs (require SuccessfullyGrabbed == true so full-inventory lid-open never destroys the party's item)
     local ALOG = "/Game/Gameplay/Inventory/Items/Narrative/Collectible/BP_Spawn_Resource_Grab_AudioLog.BP_Spawn_Resource_Grab_AudioLog_C:"
-    hookFn(ALOG .. "DataBlock_OpenLoad", function(self) emitProp("audiolog", self:get(), "grab", true) end)
+    local GRAB = "/Game/Gameplay/Resources/BP_Spawn_Resource_GrabBase.BP_Spawn_Resource_GrabBase_C:"
+    local function onAudioLog(self)
+        if os.getenv("PT_MUTATE") == "noaudiologsync" or st.replaying then return end
+        local a = self:get()
+        if not live(a) then return end
+        local okC, cn = pcall(function() return a:GetClass():GetFName():ToString() end)
+        if not (okC and cn:find("BP_Spawn_Resource_Grab_AudioLog", 1, true)) then return end
+        common.defer(200, function()
+            if not (safety.active() and live(a)) or st.replaying or os.getenv("PT_MUTATE") == "noaudiologsync" then return end
+            local okG, gr = pcall(function() return a.SuccessfullyGrabbed == true end)
+            if not (okG and gr) then return end
+            emitProp("audiolog", a, "grab", true)
+        end)
+    end
+    hookFn(ALOG .. "DataBlock_OpenLoad", onAudioLog)
+    hookFn(GRAB .. "ShortGrabComplete", onAudioLog)
+    hookFn(GRAB .. "Long Grab Complete", onAudioLog)
 
     -- 6. Story Tag Setter Triggers (Guest overlap -> Host)
     local TTRIG = "/Game/Gameplay/Quests/Tasks/BP_TagSetterTrigger.BP_TagSetterTrigger_C:ReceiveActorBeginOverlap"

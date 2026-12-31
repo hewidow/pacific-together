@@ -26,8 +26,14 @@ Lane pt3-world, branch worktree-agent-a28acfaa7505fc85b. Scenarios: `worlddoors`
   `OnLockOpened_Event_0` (the door's handler of its lock opening): g.vis.unlock -> host `ForceUnlockDoor` (only if still locked).
   g.vis.door (E on a door) now also applies to map-placed doors (name = actor name); the host skips the Transient duplicates.
 - visual.lua: `BP_Spawn_Anchor_` added to ALLOW (copies mirrored, removed when the host's is taken: dispose).
-- loot.lua: kind R lines carry "br" for a broken generator; the host sends `S|id|br` when `Broken` flips; the guest applies the game's
-  own broken look (Broken, glass mesh, light 0, highlight off). Mutation noplasma.
+- loot.lua: kind R lines carry "br" for a broken generator; both sides record initial `e.br` in `register()`, the side whose copy
+  flips sends `S|id|br` (accepted by host only when alive, unbroken, and within 3000 uu), and the other side applies the
+  game's broken look (`applyBroken` returns bool). Mutation `noplasma`. Reactive lockboxes (kind R) sync removal of their
+  attached `World Actor` both ways via `S|id|lb` (mutation `nolockboxsync`).
+- visual.lua / story_props.lua (2027-01-01): grab clusters (`BP_Spawn_Resource_Grab_Multi_*`) harden
+  `gm=` / `g.vis.grab` with `clusterSent` full-inventory guard, 3000 uu reach check, and `RF_WasLoaded` fallback
+  (mutation `noclustersync`); audio-log boxes (`BP_Spawn_Resource_Grab_AudioLog`) are mirrored via `ALLOW` + `op=1` and
+  guarded on `SuccessfullyGrabbed == true` in `story_props.lua` (mutation `noaudiologsync`).
 
 ## Guesses and open questions at the time
 - #5 not reproduced: in the open the host's transmuter reaches the guest. Guess: in a small building the guest's own spawn pass rolled an

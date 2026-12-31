@@ -5,6 +5,36 @@ What changed in Pacific Together, in plain words. Newest first. The format follo
 
 ## [Unreleased]
 
+### Fixed
+
+- **Reactive lockboxes sync both ways (`inventory/loot.lua`):** taking a reactive lockbox (`BP_Spawn_Resource_ReactiveLockbox_*`,
+  loot kind `R`) on either side now sends `S|id|lb` (with host `inReach` validation and async late-spawn cleanup) so the
+  other player's attached `World Actor` is removed and `HandleRemoval` runs.
+- **Broadcast Transmitter (Q01 radio bits) duplicate pickup (`player/guestact.lua`):** taking
+  `BP_Resource_Narrative_Q01_RadioBitsGrabbable` on the host broadcasts `g.act.grabbed` (via hooks + 1 s poll/catch-up),
+  and taking it on a guest scans and marks the host's copy taken without granting a second item; full-inventory attempts
+  are ignored.
+- **Breakable, plasma generator, grab cluster, and audio-log hardening:**
+  - `world/foliage.lua` / `player/visual.lua`: added `foliage.suppress` / `foliage.isSuppressed` anti-echo guards,
+    1200 uu guest reach checks on `g.foliage.gbreak` and `g.vis.brk`, `<= 25` / `<= 100` already-broken match tolerance
+    (prevents breaking a neighbor fence after `g.vis.brk`), and `sc.crash` fallback after `swapInstance` (avoids the
+    0.25 s `ALL_TTL` cache delay on `BP_Crash_Complex_Foliage_Base_C`).
+  - `inventory/loot.lua`: `applyBroken` returns success boolean, `register()` initializes `e.br`, and host validates
+    `entityAlive` + `inReach` on guest `S|id|br` plasma generator flips.
+  - `player/visual.lua`: `g.vis.grab` validates 3000 uu reach, skips failed full-inventory picks via `clusterSent`, and
+    supports `RF_WasLoaded` clusters; `BP_Spawn_Resource_Grab_AudioLog` added to `ALLOW` with `op=1` requiring
+    `SuccessfullyGrabbed == true`.
+  - `world/story_props.lua`: audio-log sync requires `SuccessfullyGrabbed == true` across `DataBlock_OpenLoad` /
+    `ShortGrabComplete` / `Long Grab Complete` (prevents full-inventory lid-open from destroying the party's item),
+    marks taken cleanly with duplicate-checked `LogBook:AddEntry` on host, and uses 3000 uu reach validation.
+  - `core/net.lua`: added `g.foliage.gbreak`, `g.vis.brk`, and `g.vis.grab` to `protected()`.
+
+### Added
+
+- **Zero-game closed-loop Lua sync test framework (`tools/test-sync.ps1`, `tools/tests/ue4mock.lua`, `tools/tests/test-sync.lua`):**
+  in-process multi-peer UE4/UE4SS mock runtime verifying 45 checks including real `guestbreak`, `worldzone`, and `pickupsync`
+  scenarios plus all 6 mutations.
+
 ## [0.9.8.5] - 2026-12-30 (preview)
 
 Network protocol **14**. The host and all guests need this same version (a 0.9.8.4 player cannot join).

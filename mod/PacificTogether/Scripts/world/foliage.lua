@@ -1,5 +1,6 @@
 -- Host break events remove the same visual on the guest, including unswapped mesh instances.
 local common,net=require("common"),require("net")
+local safety=require("safety")
 local UEHelpers=require("UEHelpers")
 local M={}
 local records,pending,seen,work,admitted={}, {}, {}, nil, {}
@@ -30,9 +31,19 @@ local function isCrash(a,which)
     local c=StaticFindObject('/Game/Gameplay/Destruction/Base/BP_Crash_'..which..'_Base.BP_Crash_'..which..'_Base_C')
     return live(c)and a:IsA(c)
 end
+local applying=0
+-- visual.lua and the foliage apply paths run the host's break on the guest: those breaks are the host's, not a guest break.
+function M.suppress(fn)
+    applying=applying+1
+    local ok,err=pcall(fn)
+    applying=applying-1
+    if not ok then error(err,0) end
+end
+function M.isSuppressed() return applying>0 end
 local function publish(a, impulse)
     local mode = common.netMode()
     if (mode~="listen" and mode~="client") or os.getenv("PT_MUTATE")=="nofoliage" or not inWorld(a) then return end
+    if mode=="client" and (applying>0 or os.getenv("PT_MUTATE")=="noguestbreak" or not safety.active()) then return end
     local cls=StaticFindObject('/Game/Gameplay/Destruction/Base/BP_Crash_Complex_Foliage_Base.BP_Crash_Complex_Foliage_Base_C')
     -- Signs, barrels, fences, floating rocks: same swap-in mechanism as foliage, so same mesh+position identity.
     local kind=live(cls)and a:IsA(cls)and"F"or isCrash(a,"Complex")and"C"or isCrash(a,"Simple")and"S"
@@ -111,17 +122,24 @@ net.on("g.foliage.crash",function(_,data)
     seen[data]=true;pending[#pending+1]={mesh=mesh,p={X=n[1],Y=n[2],Z=n[3]},kind=kind,v={X=n[4],Y=n[5],Z=n[6]}}
 end)
 net.on("g.foliage.gbreak",function(pc,data)
-    if common.netMode()~="listen" or #data>4096 or seen[data] or #pending>=256 then return end
+    if common.netMode()~="listen" or os.getenv("PT_MUTATE")=="nofoliage" or os.getenv("PT_MUTATE")=="noguestbreak" then return end
+    if not safety.active() or #data>4096 or seen[data] or #pending>=256 then return end
     local epoch,mesh,x,y,z,kind,vx,vy,vz=data:match("^([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)|([SCF])|([^|]+)|([^|]+)|([^|]+)$")
     local n={tonumber(x),tonumber(y),tonumber(z),tonumber(vx),tonumber(vy),tonumber(vz)}
     if epoch~=net.worldToken() or not mesh or not mesh:find("^/Game/") then return end
     for i=1,6 do if not n[i] or n[i]~=n[i] or math.abs(n[i])>1e8 then return end end
+    local pawn=live(pc)and pc.Pawn
+    if not live(pawn) then return end
+    local g=pawn:K2_GetActorLocation()
+    if (g.X-n[1])^2+(g.Y-n[2])^2+(g.Z-n[3])^2>1200^2 then
+        common.log('PT|foliage gbreak denied far guest %.0f %.0f %.0f',n[1],n[2],n[3]);return
+    end
     local row=string.format("%s|%s|%.1f|%.1f|%.1f",epoch,mesh,n[1],n[2],n[3])
     records[row]=true;crashRows[row]=data
     seen[data]=true;pending[#pending+1]={mesh=mesh,p={X=n[1],Y=n[2],Z=n[3]},kind=kind,v={X=n[4],Y=n[5],Z=n[6]}}
-    for _,g in ipairs(net.guests())do
-        if g:GetAddress()~=pc:GetAddress() and net.peerSupports(g,"foliage") then
-            net.toGuest(g,"g.foliage.crash",data)
+    for _,gpc in ipairs(net.guests())do
+        if gpc:GetAddress()~=pc:GetAddress() and net.peerSupports(gpc,"foliage") then
+            net.toGuest(gpc,"g.foliage.crash",data)
         end
     end
 end)
@@ -203,25 +221,37 @@ LoopInGameThreadWithDelay(16,function()
         local p=table.remove(pending,1);if not p then return end
         local sc=scanned()
         local bestActor, bestD2 = nil, 120 * 120
-        for _,x in ipairs(p.kind and p.kind~="F" and sc.crash or sc.foliage)do
-            local a,s=x.a,x.s
-            if live(a) and live(a.BaseMesh) and s.mesh==p.mesh then
-                local dx,dy,dz=s.p.X-p.p.X,s.p.Y-p.p.Y,s.p.Z-p.p.Z
-                local d2=dx*dx+dy*dy+dz*dz
-                if d2<bestD2 and (not a.IsBroken or d2<25) then
-                    bestActor,bestD2=a,d2
-                    if d2<25 then break end
+        local function searchList(list)
+            for _,x in ipairs(list)do
+                local a,s=x.a,x.s
+                if live(a) and live(a.BaseMesh) and s.mesh==p.mesh then
+                    local dx,dy,dz=s.p.X-p.p.X,s.p.Y-p.p.Y,s.p.Z-p.p.Z
+                    local d2=dx*dx+dy*dy+dz*dz
+                    if d2<bestD2 and (not a.IsBroken or d2<=10*10) then
+                        bestActor,bestD2=a,d2
+                        if d2<=25 then break end
+                    end
                 end
             end
         end
+        if p.kind and p.kind~="F" then
+            searchList(sc.crash)
+        else
+            searchList(sc.foliage)
+            -- BP_Crash_Complex_Foliage_Base_C inherits from BP_Crash_Complex_Base_C (uncached in common.lua),
+            -- so also check sc.crash right after swapInstance spawns a fresh foliage actor.
+            if not bestActor then searchList(sc.crash) end
+        end
         if bestActor then
             if not bestActor.IsBroken then
-                if p.kind=="S"then
-                    bestActor:SimpleBreak({X=0,Y=0,Z=0})
-                    if p.v.X~=0 or p.v.Y~=0 or p.v.Z~=0 then pcall(function()bestActor.BaseMesh:SetAllPhysicsLinearVelocity(p.v,false)end)end
-                else -- the host's car hit it: same push (velocity x ~car mass, as the game's own hit does)
-                    local v=p.v or{X=0,Y=0,Z=0};bestActor:ComplexBreak({X=v.X*1000,Y=v.Y*1000,Z=v.Z*1000},bestActor.BaseMesh)
-                end
+                M.suppress(function()
+                    if p.kind=="S"then
+                        bestActor:SimpleBreak({X=0,Y=0,Z=0})
+                        if p.v.X~=0 or p.v.Y~=0 or p.v.Z~=0 then pcall(function()bestActor.BaseMesh:SetAllPhysicsLinearVelocity(p.v,false)end)end
+                    else -- the host's car hit it: same push (velocity x ~car mass, as the game's own hit does)
+                        local v=p.v or{X=0,Y=0,Z=0};bestActor:ComplexBreak({X=v.X*1000,Y=v.Y*1000,Z=v.Z*1000},bestActor.BaseMesh)
+                    end
+                end)
             end
             common.log('PT|foliage applied actor %.1f %.1f %.1f (d=%.1f)',p.p.X,p.p.Y,p.p.Z,math.sqrt(bestD2))
             return
@@ -370,7 +400,7 @@ LoopInGameThreadWithDelay(16,function()
         for _,a in ipairs(FindAllOf('BP_Crash_Complex_Foliage_Base_C')or{})do
             if inWorld(a)and not a.IsBroken and live(a.BaseMesh)and live(a.BaseMesh.StaticMesh)then
                 local s=source(a);if missing(s.mesh,s.p)then
-                    a:ComplexBreak({X=0,Y=0,Z=0},a.BaseMesh)
+                    M.suppress(function() a:ComplexBreak({X=0,Y=0,Z=0},a.BaseMesh) end)
                     common.log('PT|foliage saved actor removed %.1f %.1f %.1f',s.p.X,s.p.Y,s.p.Z)
                 end
             end

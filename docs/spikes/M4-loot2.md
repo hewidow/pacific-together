@@ -58,3 +58,8 @@ Lane itemsx, 2026-10-21. Code: `ids.lua` (per-item state), `loot.lua` (kinds B, 
 - Gas pump handle and lockbox world items: not done.
 - Parts whose item has state other than durability/fuel/battery (tint, evolution) copy the archetype only.
 - A wreck part that the guest copy fails to spawn is skipped (logged `PT|loot could not make`).
+
+Follow-up 2027-01-01: reactive lockbox spawners
+(`BP_Spawn_Resource_ReactiveLockbox_Base`, kind R) now sync removal of their attached `World Actor` both ways (`S|id|lb`,
+with host `inReach` check, async late-spawn cleanup, and mutation `nolockboxsync`) in `inventory/loot.lua`.
+Closed-loop Lua tests pass (`tools/test-sync.ps1`); live two-client `pickupsync` remains to be run.

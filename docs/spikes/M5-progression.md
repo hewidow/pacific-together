@@ -72,3 +72,7 @@ Scenario proof: guest 10 -> 0 items, host file 0 items (`host_file_matches_guest
 - The unlock graph, the logbook and the route are never reduced on the guest, so a guest that rejoins a different host keeps what an earlier host gave it until the game restarts (in memory only, never saved).
 - The penalty mode for an expedition (forced 1) is not resolved on the host side; hardcore mode and the explicit mode (abandon run) are.
 - Run failure itself (the game's `TravelToGarage` failed path with a real wreck) was not driven; the scenario calls `RemoveItemsPenalty(-1)` on the host, the same entry point the failed-run branch uses.
+
+Follow-up 2027-01-01: `world/story_props.lua` guards audio-log grabs on
+`SuccessfullyGrabbed == true` and performs duplicate-checked `LogBook:AddEntry(a.LogbookData)` on host fast-path
+alongside `progression.lua`'s `g.prog.lbadd`.

@@ -115,6 +115,10 @@ $Defaults.passengertravel = @(2, 420)
 $AutoJoin += "passengertravel"
 $Defaults.basevisual = @(2, 240)
 $AutoJoin += "basevisual"
+$Defaults.guestbreak = @(2, 900)
+$AutoJoin += "guestbreak"
+$Defaults.pickupsync = @(2, 900)
+$AutoJoin += "pickupsync"
 # per-run Engine.ini additions, restored after the run; the mutations in skip run without them
 $IniEdits = @{ zonejoin = @{ client = "[/Script/OnlineSubsystemUtils.IpNetDriver]`r`nResolutionConnectionTimeout=120`r`n"; skip = @("noconfig", "cdo") } }
 # M6: the shipping mod's Steam lobby/join runs in these scenarios only (test runs keep it off so they never touch the owner's Steam presence);

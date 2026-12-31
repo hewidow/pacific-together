@@ -29,6 +29,7 @@ $Suite.guestjunction = "coop-zone"; $Suite.foliage = ""; $Suite.carbreak = ""; $
 # 2026-11-18 (pt22): today's lanes
 $Suite.anomtable = "zone"; $Suite.anomhit = "zone"; $Suite.anommove = "zone"; $Suite.anomcarry = "zone"; $Suite.anomthrow = "zone"
 $Suite.smhost = "zone"; $Suite.detailing = "garage"; $Suite.hosthurt = "zone"; $Suite.anomvis = "zone"
+$Suite.guestbreak = "zone"; $Suite.pickupsync = "gateway"
 $failed = @(); $ran = 0
 $i = -1
 foreach ($s in $Suite.Keys) {

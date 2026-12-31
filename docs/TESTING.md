@@ -133,6 +133,23 @@ guest autojoins; `-Fixture coop-garage|coop-zone|coop-gateway` loads an owner-su
 `-Port`, `-ResX` and `-ResY`. Close both games or press Ctrl+C to end the session and restore saves.
 This helper does not give the guest a live console; use MCP for live debugging.
 
+## Offline Lua closed-loop tests (no game required)
+
+Pure-Lua sync and protocol logic can be tested locally in ~1 second without installing test copies, launching Pacific Drive,
+or signing into Steam:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-sync.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-sync.ps1 -Filter lockbox
+```
+
+`tools/test-sync.ps1` compiles the repo's pinned UE4SS Lua 5.4 interpreter once into `local/lua-tests/lua.exe` (falling
+back to the main repo checkout when run from a git worktree) and executes `tools/tests/test-sync.lua` against the
+unmodified shipping modules (`common.lua`, `safety.lua`, `net.lua`, `foliage.lua`, `visual.lua`, `loot.lua`, `guestact.lua`,
+`story_props.lua`) inside `tools/tests/ue4mock.lua` (multi-peer Host + Guests, Blueprint Post-Hook order, strict
+`PTNative_Find` checks, simulated latency/jitter, and end-to-end `guestbreak` / `worldzone` / `pickupsync` scenarios plus
+mutations).
+
 ## Live bug-fix loop
 
 1. Start MCP `session_start players=2 headless=false seconds=3600` with the required fixture.

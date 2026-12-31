@@ -51,3 +51,9 @@ Results (`local/test-results/`): `20261021-140644-story-storysync` 24/24; mutati
 
 - Whether the guest's tasks (`BPMT_TagIsSet` etc.) complete on their own from guest-local tags in a long play.
 - Which story steps spawn actors; needs a play through Q00-Q03 on the host with an actor diff.
+
+Follow-up 2027-01-01: `player/guestact.lua` syncs
+`BP_Resource_Narrative_Q01_RadioBitsGrabbable_C` both ways (`g.act.grabbed` host -> guests via hooks + 1 s poll/catch-up;
+`g.act.grab` guest -> host verifies `SuccessfullyGrabbed`, scans `ItemToGrab` on `BP_ProgressionManager_C` and marks the
+host copy taken without granting a duplicate item; mutation `nograbsync`). Verified in `tools/test-sync.ps1`; live
+two-client `pickupsync` remains to be run.

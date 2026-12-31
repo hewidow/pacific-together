@@ -196,14 +196,40 @@ local function brokenOf(a)
     return ok and v == true
 end
 local function applyBroken(a)
-    if os.getenv("PT_MUTATE") == "noplasma" or brokenOf(a) then return end
-    pcall(function()
+    if os.getenv("PT_MUTATE") == "noplasma" or brokenOf(a) then return false end
+    local ok = pcall(function()
         a.SM_Plasma_Generator_Glass:SetStaticMesh(a.BrokenMesh)
         a.SpotLight:SetIntensity(0.0)
         a.Highlight:SetActive(false, false)
         a.Broken = true -- last: brokenOf() stops retries, so only a finished swap may set it
     end)
-    log("PT|loot plasma generator broken here too")
+    if ok and brokenOf(a) then log("PT|loot plasma generator broken here too"); return true end
+    return false
+end
+
+-- Reactive Lockbox spawners (BP_Spawn_Resource_ReactiveLockbox_Base_C, kind R) spawn a BP_WorldItem_ReactiveLockbox_Base_C
+-- attached to themselves ("World Actor"), so scanWorldItems skips the attached lockbox and taking it leaves the spawner alive
+-- (HandleRemoval dims its light). Sync the taken state ("lb") both ways so only one lockbox exists in the party.
+local function isLockbox(a)
+    if not alive(a) then return false end
+    local ok, cn = pcall(function() return a:GetClass():GetFName():ToString() end)
+    return ok and cn:find("ReactiveLockbox", 1, true) ~= nil
+end
+local function lockboxActor(a)
+    local ok, w = pcall(function() return a["World Actor"] end)
+    return ok and alive(w) and w or nil
+end
+local function applyLockboxTaken(a)
+    if os.getenv("PT_MUTATE") == "nolockboxsync" or not alive(a) then return false end
+    local w = lockboxActor(a)
+    if w then
+        -- destroying the attached World Actor triggers OnDestroyed -> HandleRemoval on the spawner
+        local ok = pcall(function() w:K2_DestroyActor() end)
+        if ok then log("PT|loot reactive lockbox taken here too") end
+        return ok
+    end
+    pcall(function() a:HandleRemoval(nil) end)
+    return true
 end
 
 -- The container the open inventory menu shows (the loot tick looks every 500 ms). The partner's change to it was filled a few
@@ -243,9 +269,13 @@ local function applyState(e, s)
         return
     end
     if e.kind == "R" then
-        if s == "br" and entityAlive(e) then
-            e.br = true
-            applyBroken(e.actor)
+        if s == "br" then
+            if entityAlive(e) then
+                if applyBroken(e.actor) or brokenOf(e.actor) then e.br = true end
+            end
+        elseif s == "lb" and e.lockbox then
+            e.lb = true
+            if entityAlive(e) then applyLockboxTaken(e.actor) end
         end
         return
     end
@@ -390,6 +420,13 @@ local function register(id, kind, actor, invName)
     elseif kind == "I" then e.get = function() local m = inventoryManager(); return m and m[invName] or nil end
     else e.get = function() return nil end end
     e.rolled = flagsOf(e)
+    if kind == "R" and alive(actor) then
+        e.br = brokenOf(actor) -- record initial broken state so spawn-broken copies are not falsely reported
+        if isLockbox(actor) then
+            e.lockbox = true
+            if lockboxActor(actor) then e.hadLockbox = true end
+        end
+    end
     ents[id] = e
     if kind == "P" then partIds[e.name] = id end
     return e
@@ -451,7 +488,7 @@ local function line(e)
     local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
     local what, state
     if e.kind == "L" then what, state = ids.path2(a:GetClass()), stateOf(e)
-    elseif e.kind == "R" then what, state = ids.path2(a:GetClass()), brokenOf(a) and "br" or "-"
+    elseif e.kind == "R" then what, state = ids.path2(a:GetClass()), brokenOf(a) and "br" or (e.lb and "lb" or "-")
     elseif e.kind == "B" then what, state = ids.path2(a:GetClass()), "-"
     elseif e.kind == "P" then what, state = ids.path2(a:GetClass()), partState(a)
     else require("itemmesh").rememberActor(a); what, state = ids.path(a.Instance.Archetype), ids.spec(a.Instance);e.itemState=state end
@@ -777,7 +814,13 @@ local function onAdd(id, what, x, y, z, yaw, state)
     end
     if not a then log("PT|loot could not make %s %s", id, what); return end
     e = register(id, kind, a)
-    if kind == "R" then e.br = (state == "br") or brokenOf(a) end
+    if kind == "R" then
+        e.br = (state == "br") or brokenOf(a)
+        if state == "lb" and e.lockbox then
+            e.lb = true
+            applyLockboxTaken(a)
+        end
+    end
     if kind == "W" then
         if not NOITEMSTATE and alive(a.Instance) and validItemSpec(state, what) then
             ids.setProps(a.Instance, state)
@@ -1137,6 +1180,18 @@ local function scanChanges()
                     e.br = true
                     say("S|" .. id .. "|br")
                 end
+                if e.lockbox then
+                    local w = lockboxActor(e.actor)
+                    if e.lb then
+                        -- a lockbox spawner loads its World Actor asynchronously: remove it if it appeared after "lb" arrived
+                        if w then applyLockboxTaken(e.actor) end
+                    elseif w then
+                        e.hadLockbox = true
+                    elseif e.hadLockbox and os.getenv("PT_MUTATE") ~= "nolockboxsync" then
+                        e.lb = true
+                        say("S|" .. id .. "|lb")
+                    end
+                end
             end
         elseif e.kind=="W" then
             if spots and listening then e.near=entityAlive(e) and inReach(e.actor,spots) end
@@ -1276,7 +1331,17 @@ local function handle(l, guest, pc)
         -- the host echoes our own state back; if we changed the container since (a take right after opening), applying the
         -- echo would put the item back here and our newer state would never be sent: host kept it too (playpath p2, dupe)
         local e0 = ents[id]
-        if not guest and e0.kind == "R" and (f[3] ~= "br" or e0.br) then return end
+        if not guest and e0.kind == "R" then
+            if f[3] == "br" then
+                if e0.br then return end
+            elseif f[3] == "lb" then
+                if not e0.lockbox or e0.lb or os.getenv("PT_MUTATE") == "nolockboxsync" then return end
+            else
+                return
+            end
+            local pawn = pc and pc.Pawn
+            if not (entityAlive(e0) and alive(pawn) and inReach(e0.actor, { pawn:K2_GetActorLocation() })) then return end
+        end
         if guest and (e0.kind == 'L' or e0.kind == 'I') and f[3] == e0.last and os.getenv("PT_MUTATE") ~= "echoapply" then return end
         log("PT|loot got S %s (%s)", id, f[3]:sub(1, 80))
         local before = ents[id].n

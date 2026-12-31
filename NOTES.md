@@ -1796,3 +1796,22 @@ Observations (`tools/model/rogue_check.py` on the cooked meshes, pictures in `lo
 - Fix: each removes itself in `OnUObjectArrayShutdown`, as UE4SS's own do. Same garage pair, both windows closed with WM_CLOSE: no critical
   error, no crash folder, log ends in "Exiting." Not tried: quitting from the main menu or from a zone.
 - Unknown: the owner's real-install crash on exit the same day was an access violation (0x0) with old 0.9.3.2 Lua mixed in, not this message.
+
+## 2027-01-01: pickup sync fixes, breakable/world hardening, and closed-loop Lua tests
+
+- Integrated onto `main` (`f34e4f1`, v0.9.8.5, protocol 14) while preserving 0.9.8.5's layout and sync mechanisms
+  (`g.foliage.gbreak` / `g.vis.brk`, `gm=` / `g.vis.grab`, `world/story_props.lua` + `world/progression.lua`):
+  - Net-new fixes: reactive lockboxes (`S|id|lb` in `inventory/loot.lua`, mutation `nolockboxsync`) and Q01 Broadcast
+    Transmitter bidirectional dedup (`g.act.grabbed` + `markBitsTaken` in `player/guestact.lua`, mutation `nograbsync`).
+  - Hardening: `core/net.lua` protects `g.foliage.gbreak`, `g.vis.brk`, `g.vis.grab`; `world/foliage.lua` adds
+    `M.suppress` / `M.isSuppressed`, 1200 uu reach check, `noguestbreak` guard, `d2 <= 10*10` already-broken tolerance,
+    and `sc.crash` fallback after `swapInstance`; `inventory/loot.lua` hardens `applyBroken` and host `inReach` checks;
+    `player/visual.lua` adds `foliage.isSuppressed()` check, 1200/3000 uu reach checks, `clusterSent` full-inventory
+    guard, `RF_WasLoaded` cluster fallback, and `BP_Spawn_Resource_Grab_AudioLog` mirroring (`op=1` requiring
+    `SuccessfullyGrabbed == true`); `world/story_props.lua` guards audiolog grabs on `SuccessfullyGrabbed == true`,
+    avoids duplicate grants, and checks `LogBook` duplicates before `AddEntry`.
+- Zero-game closed-loop Lua suite (`tools/test-sync.ps1`) caught 3 real bugs during verification (`guest2` echoing
+  `g.vis.brk` when `foliage.lua` broke an actor, `d2 < 25` skipping an already-broken fence at `d = 5` to break a neighbor
+  35 uu away, and `ALL_TTL` delaying `swapInstance` lookup). All fixed; `tools/test-sync.ps1` passes **45/45**.
+- Not run: live two-client UE4 headless runs (`guestbreak`, `worldzone`, `pickupsync`) and rendered playtest (no
+  `C:\PacificTogetherTest` copy on this PC).

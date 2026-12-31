@@ -36,3 +36,14 @@ Owner report: driving the host car through small trees or flying rocks breaks th
 - Reruns: foliage 20/20 (`20261112-174544-breakables-foliage`), session 40/40 (`20261112-174924-breakables-session`), visual -Fixture zone
   27/29 (`20261112-180134-breakables-visual`): guest_door_follows_host also failed in 20261108 runs before this lane; the other
   failure is "RegisterHook BP_Panel_Base:AttemptShut is not loaded" (car.lua, not touched here).
+
+## Follow-up 2027-01-01
+
+- `0.9.8.5` already routes guest breaks via `g.foliage.gbreak` (`world/foliage.lua`) and `g.vis.brk` (`player/visual.lua`).
+- Hardened both paths with `core/net.lua` `protected()` wrapping, `foliage.suppress` / `foliage.isSuppressed` anti-echo
+  guards (preventing `guest2` from echoing `g.vis.brk`), 1200 uu guest reach validation, `noguestbreak` mutation guard,
+  `d2 <= 10*10` already-broken match tolerance (fixing a neighbor-fence double-break when `g.vis.brk` broke the target
+  first), and `sc.crash` fallback after `swapInstance` (avoiding `core/common.lua`'s 0.25 s `ALL_TTL` cache delay on
+  `BP_Crash_Complex_Foliage_Base_C`).
+- `guestbreak` scenario added and registered in `tools/run-test.ps1` / `tools/run-suite.ps1`. Verified via
+  `tools/test-sync.ps1` (45/45 PASS); live two-client run remains to be executed.

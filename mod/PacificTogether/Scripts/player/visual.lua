@@ -13,6 +13,7 @@ local UEHelpers = require("UEHelpers")
 local common = require("common")
 local net = require("net")
 local safety = require("safety")
+local foliage = require("foliage")
 local log = common.log
 
 local M = { enabled = os.getenv("PT_MUTATE") ~= "novisual", mutate = os.getenv("PT_MUTATE") } -- the test mutation switches the module off
@@ -171,6 +172,8 @@ local ALLOW = { "BP_Destruct_", "BP_Door_", "BP_Prop_", "BP_Poster_", "BP_Decal_
     "BP_ZoneTrader",
     -- Grab clusters (Salamander nest eggs, coal, grav, biolum — harvest count synced both ways via gm= and g.vis.grab)
     "BP_Spawn_Resource_Grab_Multi_",
+    -- Collectible audio log boxes spawned by the host's spawn pass: mirrored here, grab state synced via story_props.lua + op=1
+    "BP_Spawn_Resource_Grab_AudioLog",
     -- Door keypads & hand-dryer locks (unlocked green light synced via lk=1)
     "BP_ExternalDoorLock_" }
 local function allowed(cn)
@@ -205,8 +208,14 @@ local function state(o)
     if ok and type(v) == "number" then t[#t + 1] = string.format("ot=%.0f", v) end
     ok, v = pcall(function() return o.IsBroken end)
     if ok and v then t[#t + 1] = "br=1" end
-    ok, v = pcall(function() return o.SuccessfullyGrabbed end) -- an ARC anchor or grab cluster someone pulled
-    if ok and v == true then t[#t + 1] = "tk=1" end
+    local hasOp, op = pcall(function() return o.open end)
+    if hasOp and type(op) == "boolean" then
+        local ok2, gr = pcall(function() return o.SuccessfullyGrabbed == true end)
+        if ok2 and gr then t[#t + 1] = "op=1" end
+    else
+        ok, v = pcall(function() return o.SuccessfullyGrabbed end) -- an ARC anchor or grab cluster someone pulled
+        if ok and v == true then t[#t + 1] = "tk=1" end
+    end
     -- BP_Spawn_Resource_Grab_Multi_*: count of already-looted sub-meshes so clusters cannot be double-harvested
     ok, v = pcall(function() return o.DataBlock_LootedMeshes and o.DataBlock_LootedMeshes:GetArrayNum() or nil end)
     if ok and type(v) == "number" and v > 0 then t[#t + 1] = "gm=" .. v end
@@ -625,6 +634,16 @@ local function applyMeshes(a, list)
 end
 
 local fromHostBreak = false
+local clusterSent = {}
+RegisterLoadMapPreHook(function() clusterSent = {} end)
+local function guestInReach(pc, a, maxDist)
+    local pawn = live(pc) and pc.Pawn
+    if not (live(pawn) and live(a)) then return false end
+    local ok1, gp = pcall(function() return pawn:K2_GetActorLocation() end)
+    local ok2, ap = pcall(function() return a:K2_GetActorLocation() end)
+    if not (ok1 and ok2 and gp and ap) then return false end
+    return (gp.X - ap.X)^2 + (gp.Y - ap.Y)^2 + (gp.Z - ap.Z)^2 <= maxDist * maxDist
+end
 local function applyState(a, st)
     local sm = st:match("sm=([^;]*)")
     if sm then pcall(applyMeshes, a, sm) end
@@ -634,9 +653,16 @@ local function applyState(a, st)
         if not (ok and taken) then pcall(function() a:K2_DestroyActor() end) end
         return
     end
+    -- Collectible audio log box taken state (op=1): never set on full-inventory lid open without SuccessfullyGrabbed
+    if st:find("op=1", 1, true) and os.getenv("PT_MUTATE") ~= "noaudiologsync" then
+        pcall(function() a:DataBlock_OpenLoad() end)
+        pcall(function() if live(a.Highlight) then a.Highlight:SetActive(false, false) end end)
+        pcall(function() if live(a.GrabbableMesh) then a.GrabbableMesh:K2_DestroyComponent(a) end end)
+        pcall(function() a.SuccessfullyGrabbed = true; a.open = true end)
+    end
     -- Grab cluster harvest progress (BP_Spawn_Resource_Grab_Multi_*)
     local gm = tonumber(st:match("gm=(%d+)"))
-    if gm and gm > 0 then
+    if gm and gm > 0 and os.getenv("PT_MUTATE") ~= "noclustersync" then
         pcall(function()
             local cur = a.DataBlock_LootedMeshes and a.DataBlock_LootedMeshes:GetArrayNum() or 0
             while cur < gm do
@@ -644,6 +670,7 @@ local function applyState(a, st)
                 a:assignActiveCluster(out)
                 cur = cur + 1
             end
+            clusterSent[a:GetAddress()] = cur
         end)
     end
     -- Fuel barrel fuel level (BP_Spawn_GasBarrel)
@@ -673,11 +700,12 @@ local function applyState(a, st)
     end
     if st:find("br=1", 1, true) then
         fromHostBreak = true
-        pcall(function() -- crates and fences are "complex", cones and signs "simple" destructibles; both take the break impulse
+        local ok, err = pcall(foliage.suppress, function() -- crates and fences are "complex", cones and signs "simple" destructibles; both take the break impulse
             local z = vec(0, 0, 0)
             if not a.IsBroken and not pcall(function() a:ComplexBreak(z, a.BaseMesh) end) then a:SimpleBreak(z) end
         end)
         fromHostBreak = false
+        if not ok then log("PT|error visual applyState br %s", tostring(err)) end
     end
     local s, o = tonumber(st:match("st=(%d+)")), tonumber(st:match("ot=(%-?%d+)"))
     if s or o then
@@ -702,7 +730,8 @@ local function hookDestructBreaks()
     }) do
         if not brkHooked[spec.path] then
             brkHooked[spec.path] = pcall(RegisterHook, spec.path, function(self)
-                if not (M.enabled and safety.guest()) or fromHostBreak then return end
+                if not (M.enabled and safety.guest()) or fromHostBreak or foliage.isSuppressed() then return end
+                if os.getenv("PT_MUTATE") == "noguestbreak" then return end
                 local a = self:get()
                 if not live(a) then return end
                 local addr = a:GetAddress()
@@ -723,34 +752,44 @@ local function hookDestructBreaks()
     local grabPath = "/Game/Gameplay/Resources/BP_Spawn_Resource_Grab_Multi_Base.BP_Spawn_Resource_Grab_Multi_Base_C:OnItemPicked__DelegateSignature"
     if not brkHooked[grabPath] then
         brkHooked[grabPath] = pcall(RegisterHook, grabPath, function(self)
-            if not (M.enabled and safety.guest()) then return end
+            if not (M.enabled and safety.guest()) or os.getenv("PT_MUTATE") == "noclustersync" then return end
             local a = self:get()
             if not live(a) then return end
             local addr = a:GetAddress()
+            local key
             for name, copy in pairs(mine) do
-                if live(copy) and copy:GetAddress() == addr then
-                    common.defer(200, function()
-                        if not live(a) then return end
-                        local n = 0
-                        pcall(function() n = a.DataBlock_LootedMeshes and a.DataBlock_LootedMeshes:GetArrayNum() or 0 end)
-                        local done = false
-                        pcall(function() done = a.SuccessfullyGrabbed == true end)
-                        net.toHost("g.vis.grab", string.format("%s|%d|%d", name, n, done and 1 or 0))
-                    end)
-                    return
-                end
+                if live(copy) and copy:GetAddress() == addr then key = name; break end
+            end
+            if not key and a:HasAnyFlags(RF_WasLoaded) then key = a:GetFName():ToString() end
+            if key then
+                common.defer(200, function()
+                    if not live(a) or os.getenv("PT_MUTATE") == "noclustersync" then return end
+                    local n = 0
+                    pcall(function() n = a.DataBlock_LootedMeshes and a.DataBlock_LootedMeshes:GetArrayNum() or 0 end)
+                    local done = false
+                    pcall(function() done = a.SuccessfullyGrabbed == true end)
+                    local prev = clusterSent[addr] or 0
+                    if n <= prev and not done then return end
+                    clusterSent[addr] = n
+                    net.toHost("g.vis.grab", string.format("%s|%d|%d", key, n, done and 1 or 0))
+                end)
+                return
             end
         end)
     end
 end
-net.on("g.vis.grab", function(_, data)
-    if not M.enabled or safety.guest() then return end
+net.on("g.vis.grab", function(pc, data)
+    if not M.enabled or safety.guest() or os.getenv("PT_MUTATE") == "noclustersync" then return end
     local name, cntStr, doneStr = data:match("^([^|]+)|(%d+)|([01])$")
     local wantN = tonumber(cntStr) or 0
     local wantDone = doneStr == "1"
     if not name then return end
     for _, a in ipairs(FindAllOf("BP_Spawn_Resource_Grab_Multi_Base_C") or {}) do
         if live(a) and a:GetFName():ToString() == name then
+            if not guestInReach(pc, a, 3000) then
+                log("PT|visual guest cluster %s denied far guest", name)
+                return
+            end
             pcall(function()
                 if wantDone then
                     a.SuccessfullyGrabbed = true
@@ -829,13 +868,17 @@ net.on("g.vis.trader", function(pc, data)
     end
 end)
 RegisterLoadMapPreHook(function() lastTraderSig, guestTraderSig = nil, nil end)
-net.on("g.vis.brk", function(_, key)
-    if not M.enabled or safety.guest() or not key or key == "" then return end
+net.on("g.vis.brk", function(pc, key)
+    if not M.enabled or safety.guest() or os.getenv("PT_MUTATE") == "noguestbreak" or not key or key == "" then return end
     local placed = key:sub(1, 2) == "P:"
     local want = placed and key:sub(3) or key
     for _, cls in ipairs({ "BP_Crash_Simple_Base_C", "BP_Crash_Complex_Base_C" }) do
         for _, a in ipairs(FindAllOf(cls) or {}) do
             if live(a) and a:GetFName():ToString() == want then
+                if not guestInReach(pc, a, 1200) then
+                    log("PT|visual guest brk %s denied far guest", key)
+                    return
+                end
                 if not a.IsBroken then
                     pcall(function()
                         local z = vec(0, 0, 0)
@@ -1224,7 +1267,7 @@ local function make(f)
         for i = 0, 3 do hookDoor(cls, "BndEvt__Highlight_K2Node_ComponentBoundEvent_" .. i .. "_OnHighlightInteract__DelegateSignature", "g.vis.keypad") end
         door = true -- keeps the interact trace
     end
-    local interactable = door or (f[1] == "B" and (asset:find("/BP_Spawn_GasBarrel", 1, true) ~= nil or asset:find("/BP_ZoneTrader", 1, true) ~= nil or asset:find("/BP_Spawn_Resource_Grab_Multi_", 1, true) ~= nil))
+    local interactable = door or (f[1] == "B" and (asset:find("/BP_Spawn_GasBarrel", 1, true) ~= nil or asset:find("/BP_ZoneTrader", 1, true) ~= nil or asset:find("/BP_Spawn_Resource_Grab_Multi_", 1, true) ~= nil or asset:find("/BP_Spawn_Resource_Grab_AudioLog", 1, true) ~= nil))
     -- copies block pawns and the car but not the interaction/camera traces: a guest's interact, pickup and aim trace must not hit a copy
     -- (playpath, lootsync2 failed with the copies blocking them). Doors, barrels, trader & grab clusters keep the interact trace.
     pcall(function()
